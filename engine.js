@@ -17,16 +17,71 @@ export const letter = c => /^\p{L}$/u.test(c);
 export const getLevel=s=>s.levels.find(l=>l.id===s.round.levelId);
 export const newId=()=>globalThis.crypto?.randomUUID?.()??Math.random().toString(36).slice(2);
 export function createRound(level,now=Date.now()){
- return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now};
+ return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now,lastProgressAt:null,pausedAt:null,connectionPaused:false,autoPending:false,autoHintCount:0,revealedPositions:[]};
 }
 export function initialState(){
- const levels=structuredClone(DEFAULT_LEVELS);return {version:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoNext:false,delay:5}};
+ const levels=structuredClone(DEFAULT_LEVELS);return {version:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
 }
 export function begin(s,now=Date.now()){
- const r=s.round,l=getLevel(s);if(!l||r.status!=="ready")return false;r.status="active";r.deadline=l.duration?now+l.duration*1000:null;return true;
+ const r=s.round,l=getLevel(s);if(!l||r.status!=="ready")return false;r.status="active";r.lastProgressAt=now;r.pausedAt=null;r.connectionPaused=false;r.autoPending=false;r.deadline=l.duration?now+l.duration*1000:null;return true;
 }
 export function seconds(s,now=Date.now()){const r=s.round;return r.deadline?Math.max(0,Math.ceil((r.deadline-now)/1000)):r.remaining;}
-export function pause(s,now=Date.now()){const r=s.round;if(r.status==="active"){r.remaining=seconds(s,now);r.deadline=null;r.status="paused";return true;}if(r.status==="paused"){r.status="active";r.deadline=getLevel(s).duration?now+r.remaining*1000:null;return true;}return false;}
+export function pause(s,now=Date.now()){
+ const r=s.round;
+ if(r.status==="active"){r.remaining=seconds(s,now);r.deadline=null;r.status="paused";r.pausedAt=now;return true;}
+ if(r.status==="paused"){r.status="active";r.deadline=getLevel(s).duration?now+r.remaining*1000:null;
+  if(Number.isFinite(r.lastProgressAt)&&Number.isFinite(r.pausedAt))r.lastProgressAt+=Math.max(0,now-r.pausedAt);else r.lastProgressAt=now;
+  r.pausedAt=null;r.connectionPaused=false;return true;}
+ return false;
+}
+export function normalizeAutomation(s,now=Date.now()){
+ const settings=s.settings??(s.settings={});
+ if(settings.automationVersion!==1){settings.autoStart=true;settings.autoNext=true;settings.autoHints=true;settings.hintInterval=15;settings.automationVersion=1;settings.twitchEnabled=Boolean(s.channel);}
+ settings.autoStart=settings.autoStart!==false;settings.autoNext=settings.autoNext!==false;settings.autoHints=settings.autoHints!==false;
+ settings.hintInterval=Math.max(5,Math.min(120,Number(settings.hintInterval)||15));
+ settings.delay=Math.max(2,Math.min(60,Number(settings.delay)||5));
+ const r=s.round;
+ if(!Number.isFinite(r.lastProgressAt)&&r.status==='active')r.lastProgressAt=now;
+ r.revealedPositions=Array.isArray(r.revealedPositions)?r.revealedPositions:[];
+ r.autoHintCount=Number(r.autoHintCount)||0;
+ return s;
+}
+export function autoStartRound(s,ready,now=Date.now()){
+ if(!ready)return false;
+ const r=s.round;
+ if(r.status==='ready'&&(s.settings.autoStart||r.autoPending))return begin(s,now);
+ if(r.status==='paused'&&r.connectionPaused)return pause(s,now);
+ return false;
+}
+export function idleHint(s,now=Date.now()){
+ const r=s.round,l=getLevel(s);
+ if(!l||r.status!=='active'||!s.settings.autoHints)return false;
+ if(r.deadline&&now>=r.deadline)return false;
+ if(!Number.isFinite(r.lastProgressAt)){r.lastProgressAt=now;return false;}
+ if(now-r.lastProgressAt<s.settings.hintInterval*1000)return false;
+ r.lastProgressAt=now;
+ if(l.mode==='letters'){
+  const hidden=[...new Set([...norm(l.answer)].filter(c=>letter(c)&&!r.revealed.includes(c)))];
+  if(hidden.length<=1){endRound(s,'no-answer');return true;}
+  r.revealed.push(hidden[0]);
+ }else if(l.mode==='year'){
+  const open=r.revealedPositions??(r.revealedPositions=[]);
+  const position=[3,1,0].find(i=>!open.includes(i));
+  if(position===undefined)return false;
+  open.push(position);
+ }else if(l.mode==='semantic'){
+  const open=r.revealedPositions??(r.revealedPositions=[]);
+  const hidden=[...l.answer].map((c,i)=>letter(c)&&!open.includes(i)?i:-1).filter(i=>i>=0);
+  if(hidden.length<=1){endRound(s,'no-answer');return true;}
+  open.push(hidden[0]);
+ }else return false;
+ r.autoHintCount=(r.autoHintCount||0)+1;
+ return true;
+}
+export function positionMask(level,round){
+ const open=round.revealedPositions||[];
+ return [...level.answer].map((c,i)=>open.includes(i)||!(level.mode==='year'?/\d/.test(c):letter(c))?c:'_');
+}
 export function score(s,name,amount){if(amount<=0)return;const key=norm(name);let p=s.scores.find(x=>x.key===key);if(!p){p={key,name,points:0,wins:0};s.scores.push(p);}p.points+=amount;}
 export function yearPoints(l,g){return Math.max(0,Number(l.points)-Math.abs(Number(l.answer)-g)*Number(l.penalty??5));}
 export function endRound(s,reason="revealed",winner=""){
@@ -50,13 +105,13 @@ export function guess(s,name,text,now=Date.now()){
  if(l.mode==="year"){
   if(!/^\d{4}$/.test(g)||Number(g)<1800||Number(g)>new Date().getFullYear())return {kind:"ignore",label:"Напиши год из 4 цифр"};
   if(r.yearGuesses.some(x=>x.key===norm(name)))return {kind:"repeat",label:"Ответ уже принят"};
-  track();r.yearGuesses.push({key:norm(name),name,year:Number(g),time:now});return {kind:"accepted",label:"Год принят"};
+  track();r.lastProgressAt=now;r.yearGuesses.push({key:norm(name),name,year:Number(g),time:now});return {kind:"accepted",label:"Год принят"};
  }
  if(l.mode==="letters"){
   if(g===answer){track();score(s,name,l.points);endRound(s,"solved",name);return {kind:"win",label:"Слово угадано",points:l.points};}
   if(letter(g)){
    if(r.revealed.includes(g)||r.wrong.includes(g))return {kind:"repeat",label:"Буква уже называлась"};
-   track();if(answer.includes(g)){r.revealed.push(g);score(s,name,l.letterPoints);if([...answer].filter(letter).every(c=>r.revealed.includes(c))){score(s,name,l.points);endRound(s,"solved",name);return {kind:"win",label:"Все буквы открыты",points:l.points+l.letterPoints};}return {kind:"good",label:"Буква открыта",points:l.letterPoints};}r.wrong.push(g);return {kind:"bad",label:"Нет такой буквы"};
+   track();if(answer.includes(g)){r.lastProgressAt=now;r.revealed.push(g);score(s,name,l.letterPoints);if([...answer].filter(letter).every(c=>r.revealed.includes(c))){score(s,name,l.points);endRound(s,"solved",name);return {kind:"win",label:"Все буквы открыты",points:l.points+l.letterPoints};}return {kind:"good",label:"Буква открыта",points:l.letterPoints};}r.wrong.push(g);return {kind:"bad",label:"Нет такой буквы"};
   }
   if(!/^[\p{L}\s-]+$/u.test(g))return {kind:"ignore",label:"Напиши букву или слово"};
   track();return {kind:"bad",label:"Не то слово"};
@@ -66,7 +121,7 @@ export function guess(s,name,text,now=Date.now()){
   if(g===answer){track();score(s,name,l.points);r.guesses.unshift({word:g,name,value:100});endRound(s,"solved",name);return {kind:"win",label:"Слово угадано",points:l.points};}
   if(r.guesses.some(x=>x.word===g))return {kind:"repeat",label:"Уже предлагали"};
   const value=relatedMap(l).get(g);if(value===undefined)return {kind:"unknown",label:"Нет в словаре уровня"};
-  track();r.guesses.unshift({word:g,name,value});return {kind:value>=75?"good":"bad",label:"Близость "+value+"%"};
+  track();if(!r.guesses.length||value>Math.max(...r.guesses.map(x=>x.value)))r.lastProgressAt=now;r.guesses.unshift({word:g,name,value});return {kind:value>=75?"good":"bad",label:"Близость "+value+"%"};
  }
  return {kind:"ignore",label:""};
 }

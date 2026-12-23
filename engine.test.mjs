@@ -97,3 +97,95 @@ test('KartaView: предпочитается официальный CDN, зат
  assert.equal(photo.images[1],testPhoto.fileurlProc);
  assert.equal(photo.images[2],'https://cdn.kartaview.org/pr:sharp/thumbnail');
 });
+
+import {autoStartRound,idleHint,normalizeAutomation,positionMask} from './engine.js';
+import {TWITCH_URL,createTwitchReader,normalizeChannel,parseIRC,chatMessage} from './twitch.js';
+test('Автозапуск: только при готовом подключении и задании, ручная пауза сохраняется',()=>{
+ const s=initialState();
+ assert.equal(autoStartRound(s,false,1000),false);
+ assert.equal(autoStartRound(s,true,1000),true);
+ assert.equal(s.round.status,'active');
+ pause(s,2000);assert.equal(autoStartRound(s,true,3000),false);
+ s.round.connectionPaused=true;
+ assert.equal(autoStartRound(s,true,3000),true);
+ assert.equal(s.round.status,'active');
+ assert.equal(s.round.connectionPaused,false);
+});
+test('Автоподсказка: открывает букву без очков после 15 с, прогресс сбрасывает таймер',()=>{
+ const s=initialState();begin(s,100000);
+ assert.equal(idleHint(s,114999),false);
+ guess(s,'viewer','щ',114999); // wrong answer must not prevent a hint
+ assert.equal(idleHint(s,115000),true);
+ assert.ok(s.round.revealed.includes('т'));
+ assert.equal(s.scores.length,0);
+ assert.equal(s.round.autoHintCount,1);
+ assert.equal(guess(s,'viewer','т',115100).kind,'repeat');
+ guess(s,'viewer','л',120000);
+ assert.equal(idleHint(s,134999),false);
+ assert.equal(idleHint(s,135000),true);
+ assert.equal(s.scores[0].points,10);
+});
+test('Автоподсказка не начисляет очки и завершает неразгаданный короткий уровень',()=>{
+ const s=initialState();s.levels[0].answer='кот';s.levels[0].initial='';s.round.revealed=[];
+ begin(s,100000);
+ assert.equal(idleHint(s,115000),true);
+ assert.equal(idleHint(s,130000),true);
+ assert.equal(idleHint(s,145000),true);
+ assert.equal(s.round.status,'finished');
+ assert.equal(s.round.reason,'no-answer');
+ assert.equal(s.round.winner,'');
+ assert.equal(s.scores.length,0);
+});
+test('Хронотрон: открывает позиции года, не показывает весь год до завершения',()=>{
+ const s=initialState();next(s,'y1');begin(s,100000);
+ idleHint(s,115000);
+ assert.deepEqual(positionMask(getLevel(s),s.round),['_','_','_','9']);
+ idleHint(s,130000);
+ assert.deepEqual(positionMask(getLevel(s),s.round),['_','9','_','9']);
+ assert.equal(idleHint(s,145000),false);
+ assert.equal(s.round.status,'active'); // round clock independently finishes at this point
+});
+test('Автоподсказки останавливаются на паузе и сбрасываются только при реальном прогрессе',()=>{
+ const s=initialState();next(s,'s1');begin(s,100000);
+ pause(s,105000);assert.equal(idleHint(s,150000),false);pause(s,155000);
+ assert.equal(idleHint(s,164999),false);assert.equal(idleHint(s,165000),true);
+ assert.equal(positionMask(getLevel(s),s.round).join(''),'о____');
+ guess(s,'A','море',170000);guess(s,'A','лес',180000);
+ assert.equal(idleHint(s,184999),false);assert.equal(idleHint(s,185000),true);
+});
+test('Миграция сохранённых настроек включает автозапуск и подсказки, не удаляет уровни',()=>{
+ const s=initialState();s.settings={sound:false,autoNext:false,delay:7};s.channel='test';
+ const levels=s.levels;normalizeAutomation(s,1000);
+ assert.equal(s.settings.autoStart,true);assert.equal(s.settings.autoNext,true);
+ assert.equal(s.settings.autoHints,true);assert.equal(s.settings.hintInterval,15);
+ assert.equal(s.settings.delay,7);assert.equal(s.settings.twitchEnabled,true);
+ assert.equal(s.levels,levels);assert.equal(s.settings.sound,false);
+ s.settings.autoHints=false;normalizeAutomation(s,1000);assert.equal(s.settings.autoHints,false);
+});
+test('Twitch IRC: разбор сообщения, проверка канала и игнорирование неподходящих команд',()=>{
+ assert.equal(normalizeChannel(' #My_Channel '),'my_channel');
+ assert.equal(normalizeChannel('test\r\nJOIN #other'),'');
+ const m=parseIRC('@id=abc;display-name=Hello :hello!hello@hello.tmi.twitch.tv PRIVMSG #my_channel :слово: целиком');
+ assert.deepEqual(chatMessage(m,'my_channel'),{name:'hello',text:'слово: целиком',id:'abc'});
+ assert.equal(chatMessage(m,'other'),null);
+ assert.equal(chatMessage(parseIRC(':server NOTICE #my_channel :No'),'my_channel'),null);
+});
+test('Twitch IRC: гостевой вход, PING/PONG, реальные сообщения только после JOIN, без отправки в чат',()=>{
+ const sockets=[],statuses=[],messages=[],timers=new Map();let seq=0;
+ class FakeSocket{constructor(url){this.url=url;this.sent=[];sockets.push(this);}send(data){this.sent.push(data);}close(){this.closed=true;}}
+ const reader=createTwitchReader({WebSocketClass:FakeSocket,onStatus:(x)=>statuses.push(x),onMessage:m=>messages.push(m),
+  schedule:(fn,delay)=>{const id=++seq;timers.set(id,{fn,delay});return id;},cancel:id=>timers.delete(id),random:()=>0.1});
+ assert.equal(reader.start('My_Channel'),true);
+ const ws=sockets[0];assert.equal(ws.url,TWITCH_URL);ws.onopen();
+ assert.match(ws.sent[0],/NICK justinfan\d+/);assert.match(ws.sent[0],/JOIN #my_channel/);
+ assert.doesNotMatch(ws.sent[0],/oauth:|PRIVMSG/);
+ ws.onmessage({data:':tmi.twitch.tv 001 justinfan18999999 :Welcome\r\n'});assert.equal(statuses.at(-1),'connecting');
+ ws.onmessage({data:'@room-id=1 :tmi.twitch.tv ROOMSTATE #my_channel\r\nPING :tmi.twitch.tv\r\n'});
+ assert.equal(statuses.at(-1),'connected');assert.match(ws.sent.at(-1),/^PONG :tmi.twitch.tv/);
+ const line='@id=xyz :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #my_channel :кот';
+ ws.onmessage({data:line+'\r\n'+line+'\r\n@id=other :person!x PRIVMSG #other :кот'});
+ assert.equal(messages.length,1);assert.equal(messages[0].name,'viewer');assert.equal(messages[0].text,'кот');
+ ws.onmessage({data:':tmi.twitch.tv RECONNECT\r\n'});assert.equal(statuses.at(-1),'reconnecting');
+ const job=[...timers.values()][0];assert.equal(job.delay,1000);job.fn();assert.equal(sockets.length,2);
+ reader.stop();assert.equal(statuses.at(-1),'offline');assert.equal(sockets[1].closed,true);
+});

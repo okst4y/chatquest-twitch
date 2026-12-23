@@ -1,5 +1,5 @@
 import {normalizeChannel} from './twitch.js';
-import {DEFAULT_LEVELS,initialState,normalizeAutomation,validateLevel,getLevel,randomRound} from './engine.js?v=1.4.0';
+import {DEFAULT_LEVELS,initialState,normalizeAutomation,validateLevel,getLevel,randomRound} from './engine.js?v=1.4.1';
 export const WIDGET_MODES=['letters','year','semantic','mixed'];
 const bounded=(n,d,min,max)=>Math.round(Math.max(min,Math.min(max,Number(n)||d)));
 const modeOf=m=>WIDGET_MODES.includes(m)?m:'letters';

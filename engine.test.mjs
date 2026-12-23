@@ -356,3 +356,46 @@ test('Динамический Wikimedia: использует дату съём
  const l=await randomCommons({fetcher:async url=>{assert.equal(new URL(url).searchParams.get('origin'),'*');return {ok:true,json:async()=>({query:{pages:[raw]}})};},loadImage:async()=>{},random:()=>0.5});
  assert.equal(l.answer,'2013');assert.equal(l.generated,true);assert.equal(l.photoId,'commons:123');
 });
+
+test('Команда !подсказка в Буквотроне: общий кулдаун, без очков и попыток',()=>{
+ const s=initialState();s.settings.autoHints=false;begin(s,100000);
+ const initial=s.round.revealed.length;
+ assert.equal(guess(s,'viewer',' !ПОДСКАЗКА ',100001).label,'Подсказка открыта');
+ assert.equal(s.round.revealed.length,initial+1);assert.equal(s.round.commandHintCount,1);
+ assert.equal(guess(s,'another','!подсказка',109999).kind,'repeat');
+ assert.equal(s.round.revealed.length,initial+1);
+ assert.equal(guess(s,'another','!подсказка',110001).kind,'good');
+ assert.equal(s.round.revealed.length,initial+2);
+ assert.equal(s.scores.length,0);assert.equal(s.round.attempts,0);assert.equal(s.round.players.length,0);
+ assert.equal(s.round.lastProgressAt,110001);
+});
+test('Команда !подсказка открывает цифру года без зачёта ответа и не показывает весь год',()=>{
+ const s=initialState();next(s,'street-vn');begin(s,100000);
+ for(const now of [100001,110001,120001])assert.equal(guess(s,'viewer','!подсказка',now).kind,'good');
+ assert.equal(positionMask(getLevel(s),s.round).join(''),'20_4');
+ assert.equal(guess(s,'viewer','!подсказка',130001).kind,'ignore');
+ assert.equal(s.round.yearGuesses.length,0);assert.equal(s.round.attempts,0);assert.equal(s.scores.length,0);
+ assert.equal(guess(s,'viewer','2014',130100).kind,'accepted');
+});
+test('Команда !подсказка в Смыслотроне оставляет последнюю букву скрытой и работает только во время игры',()=>{
+ const s=initialState();next(s,'s1');assert.equal(guess(s,'viewer','!подсказка',100000).kind,'idle');
+ begin(s,100000);assert.equal(guess(s,'viewer','!подсказка',100001).kind,'good');
+ assert.equal(positionMask(getLevel(s),s.round).join(''),'о____');
+ pause(s,102000);assert.equal(guess(s,'viewer','!подсказка',120000).kind,'idle');
+ pause(s,121000);
+ for(const now of [122000,132000,142000])assert.equal(guess(s,'viewer','!подсказка',now).kind,'good');
+ assert.equal(positionMask(getLevel(s),s.round).join(''),'океа_');
+ assert.equal(guess(s,'viewer','!подсказка',152000).kind,'ignore');
+ assert.equal(s.round.status,'active');assert.equal(s.round.attempts,0);
+ assert.equal(guess(s,'viewer','океан',152100).kind,'win');assert.equal(s.scores[0].points,100);
+});
+test('Команда из Twitch IRC видна автономному виджету и сбрасывает таймер автоматической подсказки',()=>{
+ const config=parseWidget('https://example.com/widget.html?channel=mushketzabey&mode=letters');
+ const state=widgetState(config,null,()=>0);let socket,now=100000;
+ class FakeSocket{constructor(){socket=this;this.sent=[];}send(x){this.sent.push(x);}close(){}}
+ const reader=createTwitchReader({WebSocketClass:FakeSocket,onStatus:x=>{if(x==='connected')autoStartRound(state,true,now);},onMessage:m=>guess(state,m.name,m.text,now),schedule:()=>0,cancel:()=>{},random:()=>0.1});
+ reader.start(config.channel);socket.onopen();socket.onmessage({data:':tmi.twitch.tv 001 justinfan18999 :Welcome'});socket.onmessage({data:':tmi.twitch.tv ROOMSTATE #mushketzabey'});
+ now=110000;socket.onmessage({data:':viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #mushketzabey :!подсказка'});
+ assert.equal(state.round.commandHintCount,1);assert.equal(state.round.revealed.length,1);assert.equal(idleHint(state,124999),false);
+ assert.equal(idleHint(state,125000),true);assert.equal(state.round.autoHintCount,1);assert.equal(state.scores.length,0);reader.stop();
+});

@@ -18,7 +18,7 @@ export const letter = c => /^\p{L}$/u.test(c);
 export const getLevel=s=>s.levels.find(l=>l.id===s.round.levelId);
 export const newId=()=>globalThis.crypto?.randomUUID?.()??Math.random().toString(36).slice(2);
 export function createRound(level,now=Date.now()){
- return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now,lastProgressAt:null,pausedAt:null,connectionPaused:false,autoPending:false,autoHintCount:0,revealedPositions:[]};
+ return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now,lastProgressAt:null,pausedAt:null,connectionPaused:false,autoPending:false,autoHintCount:0,commandHintCount:0,lastCommandHintAt:null,revealedPositions:[]};
 }
 export function initialState(){
  const levels=structuredClone(DEFAULT_LEVELS);return {version:1,streetPackVersion:2,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,randomWords:true,livePhotos:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
@@ -46,6 +46,8 @@ export function normalizeAutomation(s,now=Date.now()){
  if(!Number.isFinite(r.lastProgressAt)&&r.status==='active')r.lastProgressAt=now;
  r.revealedPositions=Array.isArray(r.revealedPositions)?r.revealedPositions:[];
  r.autoHintCount=Number(r.autoHintCount)||0;
+ r.commandHintCount=Number(r.commandHintCount)||0;
+ if(!Number.isFinite(r.lastCommandHintAt))r.lastCommandHintAt=null;
  return s;
 }
 export function autoStartRound(s,ready,now=Date.now()){
@@ -55,16 +57,13 @@ export function autoStartRound(s,ready,now=Date.now()){
  if(r.status==='paused'&&r.connectionPaused)return pause(s,now);
  return false;
 }
-export function idleHint(s,now=Date.now()){
+export const CHAT_HINT_COOLDOWN=10000;
+function revealHint(s,{finishIfExhausted=false}={}){
  const r=s.round,l=getLevel(s);
- if(!l||r.status!=='active'||!s.settings.autoHints)return false;
- if(r.deadline&&now>=r.deadline)return false;
- if(!Number.isFinite(r.lastProgressAt)){r.lastProgressAt=now;return false;}
- if(now-r.lastProgressAt<s.settings.hintInterval*1000)return false;
- r.lastProgressAt=now;
+ if(!l)return false;
  if(l.mode==='letters'){
   const hidden=[...new Set([...norm(l.answer)].filter(c=>letter(c)&&!r.revealed.includes(c)))];
-  if(hidden.length<=1){endRound(s,'no-answer');return true;}
+  if(hidden.length<=1){if(finishIfExhausted){endRound(s,'no-answer');return true;}return false;}
   r.revealed.push(hidden[0]);
  }else if(l.mode==='year'){
   const open=r.revealedPositions??(r.revealedPositions=[]);
@@ -74,11 +73,31 @@ export function idleHint(s,now=Date.now()){
  }else if(l.mode==='semantic'){
   const open=r.revealedPositions??(r.revealedPositions=[]);
   const hidden=[...l.answer].map((c,i)=>letter(c)&&!open.includes(i)?i:-1).filter(i=>i>=0);
-  if(hidden.length<=1){endRound(s,'no-answer');return true;}
+  if(hidden.length<=1){if(finishIfExhausted){endRound(s,'no-answer');return true;}return false;}
   open.push(hidden[0]);
  }else return false;
- r.autoHintCount=(r.autoHintCount||0)+1;
  return true;
+}
+export function idleHint(s,now=Date.now()){
+ const r=s.round,l=getLevel(s);
+ if(!l||r.status!=='active'||!s.settings.autoHints)return false;
+ if(r.deadline&&now>=r.deadline)return false;
+ if(!Number.isFinite(r.lastProgressAt)){r.lastProgressAt=now;return false;}
+ if(now-r.lastProgressAt<s.settings.hintInterval*1000)return false;
+ r.lastProgressAt=now;
+ if(!revealHint(s,{finishIfExhausted:true}))return false;
+ if(r.status==='active')r.autoHintCount=(r.autoHintCount||0)+1;
+ return true;
+}
+export function chatHint(s,now=Date.now()){
+ const r=s.round;
+ if(r.status!=='active'||r.deadline&&now>=r.deadline)return {kind:'idle',label:'Раунд не запущен'};
+ if(Number.isFinite(r.lastCommandHintAt)&&now-r.lastCommandHintAt<CHAT_HINT_COOLDOWN){
+  return {kind:'repeat',label:'Подсказка через '+Math.ceil((CHAT_HINT_COOLDOWN-now+r.lastCommandHintAt)/1000)+' сек.'};
+ }
+ if(!revealHint(s))return {kind:'ignore',label:'Больше подсказок нет — угадайте ответ'};
+ r.lastCommandHintAt=now;r.lastProgressAt=now;r.commandHintCount=(r.commandHintCount||0)+1;
+ return {kind:'good',label:'Подсказка открыта'};
 }
 export function positionMask(level,round){
  const open=round.revealedPositions||[];
@@ -132,6 +151,7 @@ export function guess(s,name,text,now=Date.now()){
  if(!l||r.status!=="active")return {kind:"idle",label:"Раунд не запущен"};
  if(r.deadline&&now>=r.deadline){endRound(s,"timeout");return {kind:"idle",label:"Время вышло"};}
  if(!g||g.length>140)return {kind:"ignore",label:""};
+ if(g==="!подсказка")return chatHint(s,now);
  const track=()=>{r.attempts++;if(!r.players.includes(norm(name)))r.players.push(norm(name));};
  if(l.mode==="year"){
   if(!/^\d{4}$/.test(g)||Number(g)<1800||Number(g)>new Date().getFullYear())return {kind:"ignore",label:"Напиши год из 4 цифр"};

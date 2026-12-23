@@ -1,3 +1,4 @@
+import {createEncryptedRelay} from './obs-relay.js';
 // One studio is authoritative. OBS receives only the presentation, over a
 // read-only, encrypted WebRTC data channel. PeerServer Cloud handles signaling.
 const PEER_CDNS=[
@@ -39,17 +40,28 @@ const errorText=e=>String(e?.type||e?.message||'').slice(0,80);
 // BroadcastChannel is ONLY a same-browser preview fallback; it carries the
 // same authenticated presentation and never opens or changes a game.
 function localChannel(room){try{return typeof BroadcastChannel==='function'?new BroadcastChannel(room.id+'-'+room.secret):null;}catch{return null;}}
-export function createObsHost(room,{snapshot,onStatus=()=>{},peerFactory=loadPeer,local=true,heartbeatMs=3000}={}){
+export function createObsHost(room,{snapshot,onStatus=()=>{},peerFactory=loadPeer,relayFactory=createEncryptedRelay,relay=true,local=true,heartbeatMs=3000}={}){
  if(!validRoom(room))throw Error('Ссылка OBS недействительна');
- let peer=null,destroyed=false,reconnectTimer=null,setupTimer=null,heartbeat=null,generation=0,ready=false,lastMessage='',clients=new Map(),locals=new Map();
+ let peer=null,destroyed=false,reconnectTimer=null,setupTimer=null,heartbeat=null,generation=0,ready=false,lastMessage='',relayReady=false,relayClient=null,relayViewers=new Map(),relayRound='',relaySignature='',clients=new Map(),locals=new Map();
  const channel=local?localChannel(room):null;
- const report=(message)=>{if(message!==undefined)lastMessage=message;onStatus({ready,peers:[...clients.values()].filter(c=>c.auth).length,previews:locals.size,message:lastMessage});};
+ const report=(message)=>{if(message!==undefined)lastMessage=message;onStatus({ready:ready||relayReady,peerReady:ready,relayReady,peers:[...clients.values()].filter(c=>c.auth).length,relays:relayViewers.size,previews:locals.size,message:lastMessage});};
  function latest(){return snapshot();}
  function send(c,m){try{if(c.open)c.send(m);}catch{}}
  function sendSnapshot(conn){send(conn,latest());}
  function reportClock(){const snap=latest();return {kind:'clock',roundId:snap.roundId,clock:snap.clock,connection:snap.connection};}
- function alive(){const time=Date.now();for(const [id,t] of locals)if(time-t>10000)locals.delete(id);}
- function broadcast(m){for(const [conn,c] of clients)if(c.auth)send(conn,m);if(channel&&locals.size)try{channel.postMessage({kind:'presentation',data:m});}catch{}}
+ function alive(){const time=Date.now();for(const [id,t] of locals)if(time-t>10000)locals.delete(id);for(const [id,t] of relayViewers)if(time-t>12000)relayViewers.delete(id);}
+ function broadcast(m){
+  for(const [conn,c] of clients)if(c.auth)send(conn,m);
+  if(channel&&locals.size)try{channel.postMessage({kind:'presentation',data:m});}catch{}
+  if(relayClient&&relayViewers.size&&relayReady){
+   if(m.kind==='snapshot'){
+    const sig=JSON.stringify([m.roundId,m.html,m.scores,m.connection,m.clock.running]);
+    if(sig===relaySignature)return;relaySignature=sig;
+    if(relayRound===m.roundId){const wire={...m};delete wire.frame;relayClient.send(wire);}
+    else{relayRound=m.roundId;relayClient.send(m);}
+   }else relayClient.send(m);
+  }
+ }
  function publish(){if(destroyed)return;const snap=latest();broadcast(snap);}
  function beat(){if(destroyed)return;alive();broadcast(reportClock());report();}
  function cleanupConn(conn){const info=clients.get(conn);if(info)clearTimeout(info.timer);clients.delete(conn);report();}
@@ -86,19 +98,28 @@ export function createObsHost(room,{snapshot,onStatus=()=>{},peerFactory=loadPee
  if(channel)channel.onmessage=e=>{const m=e.data;if(m?.kind==='preview-hello'&&isHello({kind:'hello',secret:m.secret},room)&&typeof m.id==='string'){
   locals.set(m.id,Date.now());channel.postMessage({kind:'presentation',data:latest()});report();
  }else if(m?.kind==='preview-ping'&&locals.has(m.id))locals.set(m.id,Date.now());};
+ if(relay)try{relayClient=relayFactory(room,'studio',{onStatus:available=>{relayReady=available;if(!available){relayViewers.clear();relayRound=relaySignature='';}report();},onMessage:m=>{
+  if(!m||typeof m.id!=='string'||!/^([a-f0-9]{16})$/.test(m.id))return;
+  if(m.kind==='relay-hello'||m.kind==='relay-ping'){
+   const known=relayViewers.has(m.id);relayViewers.set(m.id,Date.now());
+   if(!known||m.kind==='relay-hello'){const snap=latest();relayRound=snap.roundId;relaySignature='';relayClient?.send(snap);}
+   report();
+  }
+ }});}catch{}
  heartbeat=setInterval(beat,heartbeatMs);start();
- return {publish,stop(){destroyed=true;generation++;clearTimeout(setupTimer);clearTimeout(reconnectTimer);clearInterval(heartbeat);for(const [conn,info] of clients){clearTimeout(info.timer);try{conn.close();}catch{}}clients.clear();if(channel)channel.close();try{peer?.destroy();}catch{}peer=null;}};
+ return {publish,stop(){destroyed=true;generation++;clearTimeout(setupTimer);clearTimeout(reconnectTimer);clearInterval(heartbeat);for(const [conn,info] of clients){clearTimeout(info.timer);try{conn.close();}catch{}}clients.clear();if(channel)channel.close();relayClient?.stop();try{peer?.destroy();}catch{}peer=null;}};
 }
 
-export function createObsReceiver(room,{onData=()=>{},onStatus=()=>{},peerFactory=loadPeer,local=true,heartbeatMs=2500}={}){
+export function createObsReceiver(room,{onData=()=>{},onStatus=()=>{},peerFactory=loadPeer,relayFactory=createEncryptedRelay,relay=true,local=true,heartbeatMs=2500}={}){
  if(!validRoom(room))throw Error('Неверная ссылка OBS');
- let peer=null,conn=null,destroyed=false,generation=0,attemptTimer=null,retryTimer=null,lastFrame=0,lastPeerFrame=0,source='',heartbeat=null;
+ let peer=null,conn=null,destroyed=false,generation=0,attemptTimer=null,retryTimer=null,lastFrame=0,lastPeerFrame=0,lastRelayFrame=0,source='',heartbeat=null,relayClient=null;
  const id=hex(8),channel=local?localChannel(room):null;
  function status(message){onStatus({source,connected:!!source,message});}
  function data(m,from){if(!m||!['snapshot','clock'].includes(m.kind))return;
-  if(from==='local'&&Date.now()-lastPeerFrame<8000)return;
+  if(from!=='peer'&&lastPeerFrame&&Date.now()-lastPeerFrame<8000)return;
+  if(from==='local'&&lastRelayFrame&&Date.now()-lastRelayFrame<8000)return;
   if(m.kind==='clock'&&!source)return;
-  if(from==='peer')lastPeerFrame=Date.now();
+  if(from==='peer')lastPeerFrame=Date.now();if(from==='relay')lastRelayFrame=Date.now();
   lastFrame=Date.now();source=from;onData(m);status('');
  }
  function sendHello(){try{if(conn?.open)conn.send({kind:'hello',secret:room.secret});}catch{}}
@@ -124,12 +145,14 @@ export function createObsReceiver(room,{onData=()=>{},onStatus=()=>{},peerFactor
   }catch(e){if(gen===generation)retry('Сервис OBS недоступен. Повторяем подключение…');}
  }
  if(channel)channel.onmessage=e=>{if(e.data?.kind==='presentation')data(e.data.data,'local');};
+ if(relay)try{relayClient=relayFactory(room,'viewer',{onReady:()=>relayClient?.send({kind:'relay-hello',id}),onMessage:m=>data(m,'relay')});}catch{}
  requestLocal();start();
  heartbeat=setInterval(()=>{if(destroyed)return;
   if(source&&Date.now()-lastFrame>10000){const prior=source;source='';status('Связь со студией потеряна. Переподключаемся…');if(prior==='peer')retry('Связь со студией потеряна. Переподключаемся…');}
   if(!source)requestLocal();else if(source==='local')try{channel?.postMessage({kind:'preview-ping',id});}catch{}
+  if(source!=='peer')relayClient?.send({kind:source==='relay'?'relay-ping':'relay-hello',id});
   if(!source&&conn?.open){try{conn.send({kind:'request'});sendHello();}catch{}}
   if(source==='peer'&&Date.now()-lastPeerFrame>10000)retry('Связь со студией потеряна. Переподключаемся…');
  },heartbeatMs);
- return {stop(){destroyed=true;generation++;clearTimeout(attemptTimer);clearTimeout(retryTimer);clearInterval(heartbeat);try{channel?.close();peer?.destroy();}catch{}peer=conn=null;}};
+ return {stop(){destroyed=true;generation++;clearTimeout(attemptTimer);clearTimeout(retryTimer);clearInterval(heartbeat);try{channel?.close();peer?.destroy();}catch{}relayClient?.stop();peer=conn=null;}};
 }

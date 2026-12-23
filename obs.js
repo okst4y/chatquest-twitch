@@ -47,7 +47,7 @@ function updateClock(){
 function receive(m){
  if(m.kind==='clock'){if(current?.roundId!==m.roundId)return;clock=m.clock;receivedAt=Date.now();connected=true;updateClock();return;}
  if(typeof m.html!=='string'||typeof m.roundId!=='string'||!m.clock)return;
- const prior=current;current=m;clock=m.clock;receivedAt=Date.now();connected=true;
+ const prior=current;if(prior?.roundId===m.roundId&&!Object.hasOwn(m,'frame'))m={...m,frame:prior.frame};current=m;clock=m.clock;receivedAt=Date.now();connected=true;
  round.textContent='Раунд '+m.roundNumber;setBanner('');
  if(prior?.roundId!==m.roundId||lastHTML!==m.html){
   lastHTML=m.html;stage.replaceChildren(safeMarkup(m.html));

@@ -252,14 +252,37 @@ test('OBS: отдельный клиент получает актуальный
  }
  const peerFactory=async()=>Peer,room=newRoom();let roundNumber=1,html='<div>Первый раунд</div>',got=[],statuses=[];
  const snapshot=()=>createSnapshot({roundId:'r'+roundNumber,roundNumber,html,scores:[],clock:{duration:45,milliseconds:30000,running:true},connection:'connected'});
- const host=createObsHost(room,{snapshot,onStatus:s=>statuses.push(s),peerFactory,local:false});
+ const host=createObsHost(room,{snapshot,onStatus:s=>statuses.push(s),peerFactory,relay:false,local:false});
  const tick=()=>new Promise(r=>setTimeout(r,5));await tick();
- const receiver=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,local:false});
+ const receiver=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,relay:false,local:false});
  try{
   await tick();assert.equal(got.at(-1).roundNumber,1);assert.equal(got.at(-1).clock.running,true);assert.equal(statuses.at(-1).peers,1);
   html='<div>Автоподсказка</div>';roundNumber=2;host.publish();await tick();assert.equal(got.at(-1).roundNumber,2);assert.match(got.at(-1).html,/Автоподсказка/);
   const unauthorized=new Peer('bad');await tick();const other=unauthorized.connect(room.id);let leaked=false;other.on('open',()=>other.send({kind:'hello',secret:'wrong-key'}));other.on('data',()=>{leaked=true;});await tick();assert.equal(leaked,false);unauthorized.destroy();
   receiver.stop();
-  const nextViewer=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,local:false});await tick();assert.equal(got.at(-1).roundNumber,2);nextViewer.stop();
+  const nextViewer=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,relay:false,local:false});await tick();assert.equal(got.at(-1).roundNumber,2);nextViewer.stop();
  }finally{receiver.stop();host.stop();}
+});
+import {connectPacket,subscribePacket,publishPacket,parsePackets,relayKey,seal,unseal} from './obs-relay.js';
+test('OBS резервный канал: MQTT-пакеты и зашифрованный экран без открытых данных',async()=>{
+ const room=newRoom(),key=await relayKey(room.secret),topic='chatquest/obs/v1/'+room.id+'/screen';
+ const content={kind:'snapshot',html:'Вопрос, игроки и очки'};
+ const encrypted=await seal(key,topic,content,100000);assert.ok(encrypted.length>28);
+ assert.doesNotMatch(new TextDecoder().decode(encrypted),/Вопрос|игроки/);
+ assert.deepEqual(await unseal(key,topic,encrypted,100001),content);
+ assert.equal(await unseal(key,topic+'/wrong',encrypted,100001),null);
+ assert.equal(await unseal(key,topic,encrypted,200000),null);
+ const wrong=await relayKey(newRoom().secret);assert.equal(await unseal(wrong,topic,encrypted,100001),null);
+ const mqtt=publishPacket(topic,encrypted),parsed=parsePackets(mqtt);
+ assert.equal(parsed.packets[0].type,0x30);assert.equal(parsed.rest.length,0);
+ assert.equal(parsePackets(mqtt.slice(0,5)).packets.length,0);
+ assert.equal(parsePackets(connectPacket('test')).packets[0].type,0x10);assert.equal(parsePackets(subscribePacket(topic)).packets[0].type,0x82);
+});
+test('OBS: удалённая синхронизация через резервный канал даже без WebRTC',async()=>{
+ const room=newRoom(),transports=new Map(),received=[],statuses=[];let number=1;
+ const relayFactory=(r,role,callbacks)=>{const entry={role,callbacks,send(m){queueMicrotask(()=>transports.get(role==='studio'?'viewer':'studio')?.callbacks.onMessage(structuredClone(m)));},stop(){transports.delete(role);},isReady:()=>true};transports.set(role,entry);queueMicrotask(()=>{callbacks.onStatus?.(true);callbacks.onReady?.();});return entry;};
+ const noPeer=async()=>{throw Error('WebRTC недоступен');};
+ const host=createObsHost(room,{snapshot:()=>createSnapshot({roundId:'r'+number,roundNumber:number,html:'<div>Экран</div>',scores:[],clock:{duration:0,milliseconds:0,running:false}}),onStatus:s=>statuses.push(s),peerFactory:noPeer,relayFactory,local:false});
+ const user=createObsReceiver(room,{onData:m=>received.push(m),peerFactory:noPeer,relayFactory,local:false});
+ try{await new Promise(r=>setTimeout(r,15));assert.equal(received.at(-1).roundNumber,1);assert.equal(statuses.at(-1).relays,1);number=2;host.publish();await new Promise(r=>setTimeout(r,10));assert.equal(received.at(-1).roundNumber,2);}finally{user.stop();host.stop();}
 });

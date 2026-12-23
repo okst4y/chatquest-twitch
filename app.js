@@ -1,9 +1,12 @@
 import {MODES,DEFAULT_LEVELS,norm,letter,getLevel,initialState,createRound,begin,seconds,pause,endRound,next,guess,validateLevel,newId,streetViewImageUrl,normalizeAutomation,idleHint,positionMask,autoStartRound} from './engine.js';
 import {KARTA_ID,KARTA_CREDIT,KARTA_LICENSE,randomStreet} from './kartaview.js';
 import {createTwitchReader,normalizeChannel} from './twitch.js';
+import {readRoom,saveRoom,newRoom,linkFor,createObsHost,createSnapshot,makeClock} from './obs-sync.js';
 const $=s=>document.querySelector(s), root=$('#app'),modal=$('#modal');
 const KEY='chatquest-state-v1', MAPKEY='chatquest-map-key';
 const overlay=new URLSearchParams(location.search).has('overlay');
+// An old localStorage-only overlay cannot receive a studio's state in OBS.
+if(overlay)location.replace(new URL('obs.html',location.href).href);
 const read=()=>{try{const v=JSON.parse(localStorage.getItem(KEY));if(v?.version===1&&v.levels?.length&&getLevel(v))return normalizeAutomation(v);}catch{}return initialState()};
 let s=read(),view='game',filter='all',connection='offline',connectMessage='',mapPromise=null,mapLoadedKey='',panoRound='',panoReady=false,toastTimer,autoTimer;
 let streetLoading=false,streetError='',streetAutoAttempt='',recentStreet=[];
@@ -14,6 +17,7 @@ const needsFrame=l=>l?.mode==='year';
 const canPlay=()=>connection==='connected'&&!streetLoading&&(!needsFrame(getLevel(s))||panoReady);
 let showGameAfterConnect=false,chatUpdateTimer=null;
 let editorImage='',editorDraft=null,storageWarning=false;
+let obsRoom=overlay?null:readRoom(),obsHost=null,obsStatus={ready:false,peers:0,previews:0,message:'Создайте ссылку для OBS.'};
 const icons={letters:'Аа',year:'◉',semantic:'≈',game:'▷',levels:'▤',settings:'⚙',obs:'▣',trophy:'♜',chat:'▱',users:'♟'};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const button=(label,action,cls='',disabled=false,extra='')=>'<button type="button" class="btn '+cls+'" data-action="'+action+'" '+(disabled?'disabled ':'')+extra+'>'+label+'</button>';
@@ -21,13 +25,13 @@ const modeIcon=m=>'<span class="mode-mark '+MODES[m].color+'">'+icons[m]+'</span
 const formatTime=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 const sortedScores=()=>[...s.scores].sort((a,b)=>b.points-a.points||b.wins-a.wins||a.name.localeCompare(b.name));
 const getMapKey=()=>{try{return localStorage.getItem(MAPKEY)||''}catch{return ''}};
-const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(s));storageWarning=false;}catch{if(!storageWarning){storageWarning=true;toast('Хранилище переполнено. Экспортируйте уровни, чтобы не потерять данные.');}}};
+const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(s));storageWarning=false;}catch{if(!storageWarning){storageWarning=true;toast('Хранилище переполнено. Экспортируйте уровни, чтобы не потерять данные.');}}obsHost?.publish();};
 function toast(message){const t=$('#toast');t.textContent=message;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3500)}
-function update(){persist();if(view==='game'||overlay)render();else updateStatus();}
+function update(){persist();if(view==='game'||overlay)render();else{updateStatus();ensureHiddenFrame();}}
 function updateStatus(){const el=$('#connect-status');if(el)el.innerHTML=statusHTML();}
 function statusHTML(){return '<span class="dot '+(connection==='connected'?'green':['connecting','reconnecting'].includes(connection)?'amber':'')+'"></span> '+(connection==='connected'?'Twitch: '+esc(s.channel):connection==='connecting'?'Подключение…':connection==='reconnecting'?'Переподключение…':'Чат не подключён')}
 function brand(){return '<div class="brand"><div class="brand-mark">CQ</div><div class="brand-text"><strong>ЧатКвест</strong><small>Студия викторин</small></div></div>'}
-function sidebar(){return '<aside class="sidebar">'+brand()+'<div class="nav-label">Студия</div><nav class="nav">'+[['game','Игровой экран'],['levels','Редактор уровней'],['settings','Настройки']].map(([id,name])=>'<button class="'+(view===id?'active':'')+'" data-action="view" data-id="'+id+'" title="'+name+'"><span class="nav-icon">'+icons[id]+'</span><span class="nav-text">'+name+'</span>'+(id==='levels'?'<span class="nav-count">'+s.levels.length+'</span>':'')+'</button>').join('')+'</nav><div class="nav-label">Игровые режимы</div><nav class="nav modes-nav">'+Object.entries(MODES).map(([m,v])=>'<button data-action="mode" data-id="'+m+'" class="'+(view==='game'&&getLevel(s).mode===m?'active':'')+'"><span class="mode-dot '+v.color+'"></span><span class="nav-text">'+v.title+'</span></button>').join('')+'</nav><div class="side-bottom">'+button('▣ <span>Экран для OBS</span>','overlay','ghost full')+'<p class="sidebar-note">ЧатКвест · v1.2</p></div></aside>'}
+function sidebar(){return '<aside class="sidebar">'+brand()+'<div class="nav-label">Студия</div><nav class="nav">'+[['game','Игровой экран'],['levels','Редактор уровней'],['settings','Настройки']].map(([id,name])=>'<button class="'+(view===id?'active':'')+'" data-action="view" data-id="'+id+'" title="'+name+'"><span class="nav-icon">'+icons[id]+'</span><span class="nav-text">'+name+'</span>'+(id==='levels'?'<span class="nav-count">'+s.levels.length+'</span>':'')+'</button>').join('')+'</nav><div class="nav-label">Игровые режимы</div><nav class="nav modes-nav">'+Object.entries(MODES).map(([m,v])=>'<button data-action="mode" data-id="'+m+'" class="'+(view==='game'&&getLevel(s).mode===m?'active':'')+'"><span class="mode-dot '+v.color+'"></span><span class="nav-text">'+v.title+'</span></button>').join('')+'</nav><div class="side-bottom">'+button('▣ <span>Экран для OBS</span>','overlay','ghost full')+'<p class="sidebar-note">ЧатКвест · v1.3</p></div></aside>'}
 function topbar(){const names={game:'Игровая студия',levels:'Редактор уровней',settings:'Настройки'};return '<header class="topbar"><div><div class="eyebrow">ЧатКвест / Студия</div><h1>'+names[view]+'</h1></div><div class="top-actions"><div class="status" id="connect-status">'+statusHTML()+'</div>'+button('▣ OBS','overlay','ghost')+button(connection==='connected'?'Twitch подключён':'Подключить Twitch','twitch','primary',connection==='connected')+'</div></header>'}
 function stats(){return '<section class="stats">'+[[icons.users,'Участники',s.round.players.length],[icons.chat,'Попытки в раунде',s.round.attempts],[icons.trophy,'Пройдено раундов',s.completed]].map(([i,k,v])=>'<div class="stat"><div class="stat-symbol">'+i+'</div><div><div class="stat-caption">'+k+'</div><div class="stat-num">'+v+'</div></div></div>').join('')+'</section>'}
 function stage(){
@@ -56,7 +60,7 @@ function stage(){
  }
  const time=l.duration?formatTime(seconds(s)):'∞';
  const timer=l.duration?'<div class="timer-line"><span data-timer-bar style="width:'+Math.min(100,seconds(s)/l.duration*100)+'%"></span></div>':'';
- return '<div class="game-stage '+l.mode+'"><div class="game-top"><span class="pill mode">'+icons[l.mode]+' &nbsp;'+m.title+'</span><span class="time"><small>ВРЕМЯ</small><span data-timer>'+time+'</span></span></div><div class="game-content">'+content+(r.hint&&l.hint?'<div class="hint-box">✦ '+esc(l.hint)+'</div>':'')+(r.autoHintCount&&!finished?'<div class="auto-hint-note">✦ Автоподсказка · '+r.autoHintCount+'</div>':'')+(finished?'<div class="win-box">'+(r.winner?'★ '+esc(r.winner)+' — победитель':r.reason==='timeout'?'Время вышло':r.reason==='no-answer'?'Никто не угадал':'Раунд завершён')+'</div>':'')+'</div><div class="instructions">'+(finished?(s.settings.autoNext?'Следующий раунд готовится':'Раунд завершён'):r.status==='paused'?'Пауза':r.status==='ready'?'Ожидание запуска':esc(note))+'</div>'+timer+'</div>';
+ return '<div class="game-stage '+l.mode+'"><div class="game-top"><span class="pill mode">'+icons[l.mode]+' &nbsp;'+m.title+'</span><span class="time"><small>ВРЕМЯ</small><span data-timer>'+time+'</span></span></div><div class="game-content">'+content+(r.hint&&l.hint?'<div class="hint-box">✦ '+esc(l.hint)+'</div>':'')+(r.autoHintCount&&!finished?'<div class="auto-hint-note">✦ Автоподсказка · '+r.autoHintCount+'</div>':'')+(finished?'<div class="win-box">'+(r.winner?'★ '+esc(r.winner)+' — победитель':r.reason==='timeout'?'Время вышло':r.reason==='no-answer'?'Никто не угадал':'Раунд завершён')+'</div>':'')+'</div><div class="instructions">'+(finished?(s.settings.autoNext?'Следующий раунд готовится':'Раунд завершён'):r.status==='paused'?(r.connectionPaused?'Восстанавливаем чат Twitch…':'Пауза'):r.status==='ready'?(connection==='connected'||overlay?'Ожидание запуска':'Подключаем чат Twitch…'):esc(note))+'</div>'+timer+'</div>';
 }
 function controls(){
  const l=getLevel(s),r=s.round,modeLevels=s.levels.filter(x=>x.mode===l.mode),problem=!canPlay();
@@ -71,18 +75,61 @@ function chatCard(){
 function leaderboard(){const list=sortedScores();return '<section class="card"><header class="card-header"><h2>Таблица лидеров</h2>'+button('Сброс','resetScores','ghost small',!list.length)+'</header><div class="score-list">'+(list.length?list.slice(0,20).map((p,i)=>'<div class="score-row"><span class="score-rank">'+(i+1)+'</span><div class="avatar">'+esc(p.name[0].toUpperCase())+'</div><span class="score-name">'+esc(p.name)+'</span><span class="score-points">'+p.points+'</span></div>').join(''):'<div class="empty">Очки появятся после правильных ответов.</div>')+'</div></section>'}
 function gamePage(){return stats()+'<div class="workspace"><div class="left-column"><section class="card game-card"><header class="card-header"><h2>Предпросмотр трансляции</h2><span class="subtle">Раунд '+(s.completed+1)+'</span></header>'+stage()+controls()+'</section>'+modeCards()+'</div><div class="right-column">'+chatCard()+leaderboard()+'</div></div>'}
 function levelsPage(){const levels=s.levels.filter(l=>filter==='all'||l.mode===filter);return '<div class="page-head"><div><h2>Ваши задания</h2><p class="eyebrow">Добавляйте, редактируйте и импортируйте уровни.</p></div><div class="top-actions">'+button('Импорт','import','ghost')+button('Экспорт','export','ghost')+button('+ Новый уровень','newLevel','primary')+'</div></div><div class="tabs">'+[['all','Все режимы'],...Object.entries(MODES).map(([id,m])=>[id,m.title])].map(([id,n])=>'<button data-action="filter" data-id="'+id+'" class="tab '+(filter===id?'active':'')+'">'+n+'</button>').join('')+'</div><div class="editor-list">'+(levels.length?levels.map(l=>'<div class="level-row">'+modeIcon(l.mode)+'<div class="level-info"><strong>'+esc(l.title)+(l.media==='pano'?' · Панорама Google':'')+'</strong><small>'+MODES[l.mode].title+' · Ответ: '+esc(l.answer)+' · '+l.points+' оч. '+(l.duration?' · '+l.duration+' сек.':'')+'</small></div><div class="level-actions">'+button('Играть','playLevel','primary small',false,'data-id="'+esc(l.id)+'"')+(isKarta(l)?'':button('Изменить','editLevel','ghost small',false,'data-id="'+esc(l.id)+'"'))+button('Удалить','deleteLevel','danger small',false,'data-id="'+esc(l.id)+'"')+'</div></div>').join(''):'<div class="card empty">Нет уровней этого режима.</div>')+'</div>'}
-function settingsPage(){return '<div class="settings-grid"><section class="card settings-card" id="twitch-card"><h2>Подключение Twitch</h2><p>Введите название канала. Студия подключится к публичному чату в режиме чтения и начнёт игру автоматически.</p><form id="connect-form" class="field"><label for="channel-input">Канал Twitch</label><input id="channel-input" name="channel" placeholder="название_канала" value="'+esc(s.channel)+'" required autocomplete="off" maxlength="150"><small>Канал или ссылка на twitch.tv. Без учётной записи, токена и отправки сообщений.</small><button class="btn primary" type="submit">'+(connection==='connected'?'Подключиться к каналу':connection==='connecting'?'Подключить заново':'Подключить и играть')+'</button>'+button('Отключить','disconnect','ghost',connection==='offline')+'</form><div class="status-note" id="connect-detail">'+esc(connectMessage||'Введите название канала и нажмите «Подключить и играть».')+'</div></section><section class="card settings-card"><h2>Уличные кадры</h2><p>В Хронотроне встроен архив уличных фотографий Wikimedia Commons с подтверждёнными датами и лицензиями. Новый случайный снимок также можно запросить из KartaView без ключа; при сбое будет выбран кадр из архива.</p><p><a href="https://kartaview.org/terms" target="_blank" rel="noopener">Условия KartaView</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">Лицензия CC BY-SA 4.0</a></p><h2>Google Street View (опционально)</h2><p>Подключите собственный ключ Google Maps: в игре показывается неподвижный кадр архивной панорамы без вращения, перемещения и зума.</p><form id="map-form" class="field"><label>API-ключ Google Maps</label><input name="mapKey" type="password" value="'+esc(getMapKey())+'" placeholder="AIza…"><small>Включите Street View Static API для кадров и Maps JavaScript API для проверки даты в Google Cloud, настройте биллинг и ограничьте ключ доменом этой студии. Ключ хранится только в этом браузере и используется Google.</small><button class="btn primary" type="submit">Сохранить ключ</button></form><a target="_blank" rel="noopener" href="https://developers.google.com/maps/documentation/streetview/get-api-key">Настройка ключа Google</a><div class="notice">Google разрешает встраивание в веб-приложения, но для трансляции Street View нужно проверить условия и получить требуемое разрешение Google. Не скачивайте скриншоты. <a target="_blank" rel="noopener" href="https://about.google/brand-resource-center/products-and-services/geo-guidelines/">Правила использования</a>.</div><label class="check-row"><input type="checkbox" id="streetview-permission" '+(s.settings.streetviewPermission?'checked':'')+'> У меня есть право на показ Street View в трансляции</label></section><section class="card settings-card"><h2>Правила игры</h2><label class="check-row"><input type="checkbox" id="sound" '+(s.settings.sound?'checked':'')+'> Звук победы</label><label class="check-row"><input type="checkbox" id="autoStart" '+(s.settings.autoStart?'checked':'')+'> Автоматический запуск готового раунда</label><label class="check-row"><input type="checkbox" id="autoHints" '+(s.settings.autoHints?'checked':'')+'> Открывать подсказки, если нет прогресса</label><div class="field"><label for="hintInterval">Автоподсказка через (сек.)</label><input id="hintInterval" type="number" min="5" max="120" value="'+s.settings.hintInterval+'"><small>Буква в слове, цифра года или буква скрытого слова. За подсказки очки не начисляются.</small></div><label class="check-row"><input type="checkbox" id="autoNext" '+(s.settings.autoNext?'checked':'')+'> Автоматически начать следующий раунд</label><div class="field"><label for="delay">Пауза перед следующим раундом (сек.)</label><input id="delay" type="number" min="2" max="60" value="'+s.settings.delay+'"></div>'+button('Сохранить правила','saveRules','primary')+'</section><section class="card settings-card"><h2>Экран для OBS</h2><p>Откройте отдельное окно в том же браузере. В OBS добавьте «Захват окна» и выберите окно «ЧатКвест — Трансляция». Оно обновляется, когда вы управляете студией.</p>'+button('Открыть экран трансляции','overlay','primary')+'<p>Для отдельного источника «Браузер» потребуется серверная синхронизация; в этой версии используется один профиль браузера.</p></section></div>'}
+function settingsPage(){return '<div class="settings-grid"><section class="card settings-card" id="twitch-card"><h2>Подключение Twitch</h2><p>Введите название канала. Студия подключится к публичному чату в режиме чтения и начнёт игру автоматически.</p><form id="connect-form" class="field"><label for="channel-input">Канал Twitch</label><input id="channel-input" name="channel" placeholder="название_канала" value="'+esc(s.channel)+'" required autocomplete="off" maxlength="150"><small>Канал или ссылка на twitch.tv. Без учётной записи, токена и отправки сообщений.</small><button class="btn primary" type="submit">'+(connection==='connected'?'Подключиться к каналу':connection==='connecting'?'Подключить заново':'Подключить и играть')+'</button>'+button('Отключить','disconnect','ghost',connection==='offline')+'</form><div class="status-note" id="connect-detail">'+esc(connectMessage||'Введите название канала и нажмите «Подключить и играть».')+'</div></section><section class="card settings-card"><h2>Уличные кадры</h2><p>В Хронотроне встроен архив уличных фотографий Wikimedia Commons с подтверждёнными датами и лицензиями. Новый случайный снимок также можно запросить из KartaView без ключа; при сбое будет выбран кадр из архива.</p><p><a href="https://kartaview.org/terms" target="_blank" rel="noopener">Условия KartaView</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener">Лицензия CC BY-SA 4.0</a></p><h2>Google Street View (опционально)</h2><p>Подключите собственный ключ Google Maps: в игре показывается неподвижный кадр архивной панорамы без вращения, перемещения и зума.</p><form id="map-form" class="field"><label>API-ключ Google Maps</label><input name="mapKey" type="password" value="'+esc(getMapKey())+'" placeholder="AIza…"><small>Включите Street View Static API для кадров и Maps JavaScript API для проверки даты в Google Cloud, настройте биллинг и ограничьте ключ доменом этой студии. Ключ хранится только в этом браузере и используется Google.</small><button class="btn primary" type="submit">Сохранить ключ</button></form><a target="_blank" rel="noopener" href="https://developers.google.com/maps/documentation/streetview/get-api-key">Настройка ключа Google</a><div class="notice">Google разрешает встраивание в веб-приложения, но для трансляции Street View нужно проверить условия и получить требуемое разрешение Google. Не скачивайте скриншоты. <a target="_blank" rel="noopener" href="https://about.google/brand-resource-center/products-and-services/geo-guidelines/">Правила использования</a>.</div><label class="check-row"><input type="checkbox" id="streetview-permission" '+(s.settings.streetviewPermission?'checked':'')+'> У меня есть право на показ Street View в трансляции</label></section><section class="card settings-card"><h2>Правила игры</h2><label class="check-row"><input type="checkbox" id="sound" '+(s.settings.sound?'checked':'')+'> Звук победы</label><label class="check-row"><input type="checkbox" id="autoStart" '+(s.settings.autoStart?'checked':'')+'> Автоматический запуск готового раунда</label><label class="check-row"><input type="checkbox" id="autoHints" '+(s.settings.autoHints?'checked':'')+'> Открывать подсказки, если нет прогресса</label><div class="field"><label for="hintInterval">Автоподсказка через (сек.)</label><input id="hintInterval" type="number" min="5" max="120" value="'+s.settings.hintInterval+'"><small>Буква в слове, цифра года или буква скрытого слова. За подсказки очки не начисляются.</small></div><label class="check-row"><input type="checkbox" id="autoNext" '+(s.settings.autoNext?'checked':'')+'> Автоматически начать следующий раунд</label><div class="field"><label for="delay">Пауза перед следующим раундом (сек.)</label><input id="delay" type="number" min="2" max="60" value="'+s.settings.delay+'"></div>'+button('Сохранить правила','saveRules','primary')+'</section>'+obsPanel()+'</div>'}
+function obsStatusText(){
+ if(obsStatus.peers)return 'OBS подключён · '+obsStatus.peers+' '+(obsStatus.peers===1?'экран':'экрана')+' · WebRTC';
+ if(obsStatus.previews)return 'Предпросмотр открыт в этом браузере'+(obsStatus.ready?' · WebRTC готов':' · ожидаем WebRTC');
+ return obsStatus.message||(obsStatus.ready?'Ссылка готова. Откройте её в OBS.':'Создайте ссылку для OBS.');
+}
+function obsPanel(){
+ return '<section class="card settings-card" id="obs-card"><h2>Экран для OBS</h2><p>Добавьте в OBS источник «Браузер», вставьте ссылку и задайте размер 1920 × 1080 (или 1280 × 720). Студия должна оставаться открытой.</p><div class="obs-link-panel">'+(obsRoom?'<div class="field"><label for="obs-link">Ссылка для OBS</label><input id="obs-link" readonly value="'+esc(linkFor(obsRoom,location.href))+'"><small>Постоянная ссылка только для просмотра. Не публикуйте её в чате.</small></div><div class="obs-link-actions">'+button('Скопировать ссылку','copyObs','primary')+button('Открыть предпросмотр','previewObs','ghost')+button('Новая ссылка','regenerateObs','ghost')+'</div>':button('Создать ссылку','createObs','primary'))+'<div role="status" id="obs-link-status" class="status-note '+(obsStatus.peers?'obs-ready':'')+'">'+esc(obsStatusText())+'</div></div><p>Экран получает раунды, подсказки, таймер и очки из студии по защищённому соединению. При потере связи пытается подключиться снова, а не запускает отдельную игру.</p></section>';
+}
+function makeObsSnapshot(){
+ const l=getLevel(s),r=s.round;let frame=null;
+ if(needsFrame(l)){
+  if(l.media==='pano')frame={urls:[],message:'Google Street View требует отдельного разрешения и ключа; для OBS выберите уличный кадр из архива.'};
+  else frame={urls:[l.image,...(l.imageAlternatives||[])],message:'Загрузка фотографии…'};
+ }
+ return createSnapshot({roundId:r.id,roundNumber:s.completed+1,html:stage(),scores:sortedScores(),frame,
+  clock:makeClock({duration:l.duration,status:r.status,deadline:r.deadline,remaining:r.remaining}),connection,channel:s.channel});
+}
+function startObs(){
+ if(!obsRoom||obsHost)return;
+ obsHost=createObsHost(obsRoom,{snapshot:makeObsSnapshot,onStatus:status=>{
+  obsStatus=status;const el=$('#obs-link-status');if(el){el.textContent=obsStatusText();el.classList.toggle('obs-ready',!!status.peers);}
+ }});
+}
+function generateObs(reset=false){
+ if(reset&&obsRoom&&!confirm('Создать новую ссылку? Старая ссылка OBS перестанет получать игру.'))return;
+ if(!obsRoom||reset){const nextRoom=newRoom();try{saveRoom(nextRoom);}catch{toast('Не удалось сохранить ссылку в браузере.');return;}obsHost?.stop();obsHost=null;obsRoom=nextRoom;obsStatus={ready:false,peers:0,previews:0,message:'Подключаем сервис синхронизации…'};}
+ startObs();view='settings';render();$('#obs-card')?.scrollIntoView({block:'start'});
+}
+async function copyObs(){
+ if(!obsRoom){generateObs();return;}
+ try{await navigator.clipboard.writeText(linkFor(obsRoom,location.href));toast('Ссылка OBS скопирована');}
+ catch{const input=$('#obs-link');if(input){input.focus();input.select();toast('Скопируйте выделенную ссылку (Ctrl+C).');}}
+}
+function previewObs(){if(!obsRoom){generateObs();return;}const win=window.open(linkFor(obsRoom,location.href),'chatquest-obs-preview','popup,width=1280,height=720');if(!win)toast('Разрешите всплывающие окна или откройте ссылку вручную.');}
+
 function render(){
  const oldSlot=$('#pano-slot'),oldRound=panoRound;
  const reuseStreetFrame=oldSlot&&oldRound===s.round.id&&(!overlay||getLevel(s).media!=='pano'||s.settings.streetviewPermission);
  if(!reuseStreetFrame)panoReady=false;
  if(overlay){document.body.classList.add('overlay-mode');document.title='ЧатКвест — Трансляция';root.innerHTML='<main class="overlay-wrapper"><div class="overlay-brand">'+brand()+'<div class="status">Раунд '+(s.completed+1)+'</div></div>'+stage()+'<div class="score-strip">'+(sortedScores().length?sortedScores().slice(0,3).map((p,i)=>'<div class="strip-item">'+(i+1)+'. <strong>'+esc(p.name)+'</strong><b>'+p.points+' оч.</b></div>').join(''):'<div class="strip-item">Напишите ответ в чат Twitch</div>')+'</div></main>'}
  else root.innerHTML='<div class="shell">'+sidebar()+'<main class="main">'+topbar()+(view==='game'?gamePage():view==='levels'?levelsPage():settingsPage())+'</main></div>';
+ if(!overlay&&view!=='game'&&needsFrame(getLevel(s)))root.insertAdjacentHTML('beforeend','<div hidden id="background-frame"><div id="pano-slot" class="photo-frame panorama-frame"></div></div>');
  const list=$('#chat-list');if(list)list.scrollTop=list.scrollHeight;
  const slot=$('#pano-slot');
  if(slot&&reuseStreetFrame){slot.replaceWith(oldSlot);}
  else if(slot){panoRound=s.round.id;getLevel(s).media==='pano'?initPano(slot):initPhotoFrame(slot);}
  else{panoRound='';panoReady=false;}
+}
+function ensureHiddenFrame(){
+ if(view==='game'||overlay)return;
+ const l=getLevel(s);if(!needsFrame(l)){$('#background-frame')?.remove();panoReady=false;panoRound='';return;}
+ if(panoRound===s.round.id&&$('#pano-slot'))return;
+ $('#background-frame')?.remove();root.insertAdjacentHTML('beforeend','<div hidden id="background-frame"><div id="pano-slot" class="photo-frame panorama-frame"></div></div>');
+ panoReady=false;panoRound=s.round.id;l.media==='pano'?initPano($('#pano-slot')):initPhotoFrame($('#pano-slot'));
 }
 function setPanoStatus(text){const slot=$('#pano-slot');if(slot){slot.innerHTML='<div class="pano-message">'+esc(text)+'</div>';}panoReady=false;const start=root.querySelector('[data-action=start]');if(start)start.disabled=true;const resume=root.querySelector('[data-action=pause]');if(resume&&s.round.status==='paused')resume.disabled=true;}
 
@@ -125,7 +172,7 @@ function archiveStreet({confirmed=false,auto=false}={}){
  if(!confirmed&&['active','paused'].includes(s.round.status)&&!confirm('Сменить активный раунд? Незавершённые ответы будут сброшены.'))return false;
  const choices=s.levels.filter(l=>isArchive(l)&&!failedPhotos.has(l.id)&&l.id!==s.round.levelId);
  if(!choices.length)return false;
- const level=choices[Math.floor(Math.random()*choices.length)];s.round=createRound(level);s.round.autoPending=auto;streetError='';panoReady=false;view='game';update();return true;
+ const level=choices[Math.floor(Math.random()*choices.length)];s.round=createRound(level);s.round.autoPending=auto;streetError='';panoReady=false;if(!auto)view='game';update();return true;
 }
 async function loadRandomStreet({auto=false,confirmed=false}={}){
  if(overlay||streetLoading)return;
@@ -150,7 +197,7 @@ function submitGuess(name,value){if(connection!=='connected'||!String(value).tri
  autoStartRound(s,canPlay());const prev=s.round.status;const res=guess(s,name,value);s.messages.unshift({name:String(name||'Зритель').slice(0,40),text:String(value).slice(0,140),time:Date.now(),...res});s.messages=s.messages.slice(0,80);if(prev!=='finished'&&s.round.status==='finished'){playSound();clearTimeout(chatUpdateTimer);chatUpdateTimer=null;update();}else if(chatUpdateTimer===null){chatUpdateTimer=setTimeout(()=>{chatUpdateTimer=null;update();},150);}}
 function switchLevel(id){if(streetLoading)return false;if(!id&&isKarta(getLevel(s))){return archiveStreet();}streetError='';if(s.round.status==='active'||s.round.status==='paused'){if(!confirm('Сменить активный раунд? Незавершённые ответы будут сброшены.'))return false;}if(!next(s,id))return false;panoReady=false;view='game';update();return true}
 function chooseMode(id){if(streetLoading)return;const l=s.levels.find(x=>x.mode===id&&isArchive(x))||s.levels.find(x=>x.mode===id&&x.media==='pano')||s.levels.find(x=>x.mode===id);if(!l){if(id==='year'){loadRandomStreet();return;}view='levels';filter=id;render();openEditor(null,id);return;}if(getLevel(s).mode===id){view='game';render();return;}switchLevel(l.id);}
-function openOverlay(){const url=new URL(location.href);url.search='?overlay=1';const win=window.open(url.href,'chatquest-overlay','popup,width=1280,height=720');if(!win)toast('Разрешите всплывающие окна и откройте экран снова.');}
+function openOverlay(){generateObs();}
 function freezeForDisconnect(){
  if(s.round.status==='active'){pause(s);s.round.connectionPaused=true;}
 }
@@ -214,6 +261,10 @@ function dispatch(action,id){
  case 'twitch':view='settings';render();$('#twitch-card')?.scrollIntoView({block:'start'});break;
  case 'mode':chooseMode(id);break;
  case 'overlay':openOverlay();break;
+ case 'createObs':generateObs();break;
+ case 'copyObs':copyObs();break;
+ case 'previewObs':previewObs();break;
+ case 'regenerateObs':generateObs(true);break;
  case 'start':if(!canPlay()){toast('Подключите чат и дождитесь загрузки задания');break;}begin(s);update();break;
  case 'pause':if(streetLoading||(s.round.status==='paused'&&!canPlay())){toast('Подключите чат и дождитесь загрузки задания');break;}pause(s);s.round.connectionPaused=false;update();break;
  case 'hint':s.round.hint=true;s.round.lastProgressAt=Date.now();update();break;
@@ -257,6 +308,8 @@ setInterval(()=>{
  const current=getLevel(s),t=root.querySelector('[data-timer]');if(t&&current.duration)t.textContent=formatTime(seconds(s));const bar=root.querySelector('[data-timer-bar]');if(bar&&current.duration)bar.style.width=Math.max(0,Math.min(100,seconds(s)/current.duration*100))+'%';
 },300);
 if(!overlay){
+ if(obsRoom)startObs();
+ addEventListener('pagehide',()=>obsHost?.stop());
  freezeForDisconnect();
  if(s.settings.twitchEnabled&&normalizeChannel(s.channel))twitch.start(s.channel);else persist();
 }

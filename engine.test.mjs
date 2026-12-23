@@ -218,3 +218,48 @@ test('Twitch: ссылка на канал и подтверждение JOIN д
  const guest=ws.sent[2].slice(5);ws.onmessage({data:':'+guest+'!'+guest+'@'+guest+'.tmi.twitch.tv JOIN #mushketzabey'});
  assert.equal(statuses.at(-1),'connected');assert.ok(ws.sent.includes('JOIN #mushketzabey'));assert.ok([...timers.values()].some(t=>t.d===60000));reader.stop();
 });
+
+import {EventEmitter} from 'node:events';
+import {newRoom,validRoom,linkFor,roomFromLink,createSnapshot,makeClock,clockSeconds,createObsHost,createObsReceiver} from './obs-sync.js';
+test('OBS: ссылка содержит случайную комнату и секрет только во фрагменте URL',()=>{
+ const room=newRoom();assert.ok(validRoom(room));const u=new URL(linkFor(room,'https://okst4y.github.io/chatquest-twitch/'));
+ assert.equal(u.pathname,'/chatquest-twitch/obs.html');assert.equal(u.search,'');assert.deepEqual(roomFromLink(u.href),room);
+ assert.equal(roomFromLink('https://example.com/obs.html'),null);assert.notEqual(newRoom().id,room.id);
+});
+test('OBS: передаёт только видимый экран, не скрытые ответы или ключи',()=>{
+ const s=createSnapshot({roundId:'r',roundNumber:1,html:'<div>Угадайте слово</div>',scores:[{name:'a',points:10,answer:'hidden'}],frame:{urls:['https://example.com/photo.jpg','javascript:alert(1)']},clock:{duration:45,milliseconds:33000,running:true},connection:'connected',channel:'test',answer:'секрет',mapKey:'secret',messages:[{text:'chat secret'}]});
+ assert.equal(s.kind,'snapshot');assert.equal(s.frame.urls.length,1);assert.deepEqual(s.scores,[{name:'a',points:10}]);
+ assert.doesNotMatch(JSON.stringify(s),/секрет|secret|hidden|mapKey|messages/);
+});
+test('OBS: таймер зеркалирует активный раунд и настоящую паузу независимо от браузера',()=>{
+ const running=makeClock({duration:45,status:'active',deadline:145000,remaining:45},100000);
+ assert.equal(clockSeconds(running,10000),35);
+ assert.equal(clockSeconds(running,100000),0);
+ const paused=makeClock({duration:45,status:'paused',remaining:21},100000);
+ assert.equal(clockSeconds(paused,30000),21);
+});
+test('OBS: отдельный клиент получает актуальный экран, подсказку и переподключение без общего хранилища',async()=>{
+ const peers=new Map();let serial=0;
+ class Conn extends EventEmitter{
+  constructor(){super();this.open=false;this.other=null;}
+  send(m){if(this.open)queueMicrotask(()=>{if(this.other.open)this.other.emit('data',structuredClone(m));});}
+  close(){if(!this.open)return;this.open=false;this.emit('close');if(this.other.open){this.other.open=false;this.other.emit('close');}}
+ }
+ class Peer extends EventEmitter{
+  constructor(id){super();this.id=id||'viewer'+(++serial);peers.set(this.id,this);queueMicrotask(()=>this.emit('open',this.id));}
+  connect(id){const a=new Conn(),b=new Conn();a.other=b;b.other=a;queueMicrotask(()=>{peers.get(id).emit('connection',b);a.open=b.open=true;a.emit('open');b.emit('open');});return a;}
+  destroy(){peers.delete(this.id);this.emit('close');}
+ }
+ const peerFactory=async()=>Peer,room=newRoom();let roundNumber=1,html='<div>Первый раунд</div>',got=[],statuses=[];
+ const snapshot=()=>createSnapshot({roundId:'r'+roundNumber,roundNumber,html,scores:[],clock:{duration:45,milliseconds:30000,running:true},connection:'connected'});
+ const host=createObsHost(room,{snapshot,onStatus:s=>statuses.push(s),peerFactory,local:false});
+ const tick=()=>new Promise(r=>setTimeout(r,5));await tick();
+ const receiver=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,local:false});
+ try{
+  await tick();assert.equal(got.at(-1).roundNumber,1);assert.equal(got.at(-1).clock.running,true);assert.equal(statuses.at(-1).peers,1);
+  html='<div>Автоподсказка</div>';roundNumber=2;host.publish();await tick();assert.equal(got.at(-1).roundNumber,2);assert.match(got.at(-1).html,/Автоподсказка/);
+  const unauthorized=new Peer('bad');await tick();const other=unauthorized.connect(room.id);let leaked=false;other.on('open',()=>other.send({kind:'hello',secret:'wrong-key'}));other.on('data',()=>{leaked=true;});await tick();assert.equal(leaked,false);unauthorized.destroy();
+  receiver.stop();
+  const nextViewer=createObsReceiver(room,{onData:m=>got.push(m),peerFactory,local:false});await tick();assert.equal(got.at(-1).roundNumber,2);nextViewer.stop();
+ }finally{receiver.stop();host.stop();}
+});

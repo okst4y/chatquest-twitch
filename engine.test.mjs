@@ -91,3 +91,9 @@ test('KartaView: лимит не приводит к серии запросов
  await assert.rejects(randomStreet({fetcher:async()=>{calls++;return {ok:false,status:429}}}),/Лимит/);
  assert.equal(calls,1);
 });
+test('KartaView: предпочитается официальный CDN, затем обработанный файл',()=>{
+ const photo=normalizePhoto({...testPhoto,imageProcUrl:'https://cdn.kartaview.org/pr:sharp/example',imageLthUrl:'https://cdn.kartaview.org/pr:sharp/thumbnail'});
+ assert.equal(photo.images[0],'https://cdn.kartaview.org/pr:sharp/example');
+ assert.equal(photo.images[1],testPhoto.fileurlProc);
+ assert.equal(photo.images[2],'https://cdn.kartaview.org/pr:sharp/thumbnail');
+});

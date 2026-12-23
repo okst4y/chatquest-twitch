@@ -13,7 +13,7 @@ const LOCATIONS=[
 function shuffle(list,random){const a=[...list];for(let i=a.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
 function imageUrl(value){
  if(typeof value!=='string')return '';
- try{const u=new URL(value.replace('[[sizeprefix]]','proc'));if(u.protocol==='http:')u.protocol='https:';
+ try{const u=new URL(value.replace('[[sizeprefix]]','proc').replace('{{sizeprefix}}','proc'));if(u.protocol==='http:')u.protocol='https:';
  if(u.protocol!=='https:'||u.username||u.password||!/(^|\.)(openstreetcam\.org|kartaview\.org)$/i.test(u.hostname))return '';
  return u.href;}catch{return '';}
 }
@@ -22,13 +22,14 @@ function isFlat(p){
 }
 export function normalizePhoto(photo,city=''){
  if(!photo||!/^\d+$/.test(String(photo.id??''))||!isFlat(photo))return null;
+ if(photo.autoImgProcessingStatus&&String(photo.autoImgProcessingStatus).toUpperCase()!=='FINISHED')return null;
  if(photo.visibility&&String(photo.visibility).toLowerCase()!=='public')return null;
  if(photo.status&&!/^(active|public|finished)$/i.test(String(photo.status)))return null;
  const date=String(photo.shotDate??'');
  // Use capture date only, never upload date or filenames.
  const year=/^(\d{4})-\d{2}-\d{2}/.exec(date)?.[1];
  if(!year||Number(year)<2000||Number(year)>new Date().getFullYear())return null;
- const images=[photo.fileurlProc,photo.fileurlLTh,photo.fileurlTh,photo.fileurl,photo.fileUrl].map(imageUrl).filter(Boolean);
+ const images=[photo.imageProcUrl,photo.fileurlProc,photo.imageLthUrl,photo.fileurlLTh,photo.imageThUrl,photo.fileurlTh,photo.fileurl,photo.fileUrl].map(imageUrl).filter(Boolean);
  if(!images.length)return null;
  const lat=photo.lat==null?NaN:Number(photo.lat),lng=photo.lng==null?NaN:Number(photo.lng);
  const coords=Number.isFinite(lat)&&Number.isFinite(lng)&&Math.abs(lat)<=90&&Math.abs(lng)<=180?lat.toFixed(5)+', '+lng.toFixed(5):'';
@@ -48,11 +49,14 @@ async function request(url,fetcher){
 export async function randomStreet({exclude=[],fetcher=globalThis.fetch,loadImage,random=Math.random}={}){
  const excluded=new Set(exclude.map(String));
  let hadResponse=false;
- for(const [city,[lat,lng]] of shuffle(LOCATIONS,random).slice(0,3)){
+ const locations=shuffle(LOCATIONS,random).slice(0,3);
+ // A documented, densely covered location is a last-resort search, not a synthetic photo.
+ if(!locations.some(l=>l[0]==='Джакарта'))locations.push(LOCATIONS.find(l=>l[0]==='Джакарта'));
+ for(const [city,[lat,lng]] of locations){
   let list;
   try{
    const url=new URL(API);
-   url.search=new URLSearchParams({lat:String(lat),lng:String(lng),zoomLevel:'15',join:'sequence',orderBy:'id',orderDirection:random()<.5?'asc':'desc',itemsPerPage:'50'});
+   url.search=new URLSearchParams({lat:String(lat),lng:String(lng),zoomLevel:'15',join:'sequence',orderBy:'id',orderDirection:city==='Джакарта'?'desc':random()<.5?'asc':'desc'});
    list=await request(url.href,fetcher);hadResponse=true;
   }catch(e){if(e.rateLimit)throw e;continue;}
   if(!Array.isArray(list))continue;
@@ -66,7 +70,7 @@ export async function randomStreet({exclude=[],fetcher=globalThis.fetch,loadImag
     }catch(e){if(e.rateLimit)throw e;}
    }
    if(!photo)continue;
-   for(const image of photo.images.slice(0,2)){
+   for(const image of photo.images.slice(0,4)){
     try{if(loadImage)await loadImage(image);return makeStreetLevel(photo,image);}catch{}
    }
   }

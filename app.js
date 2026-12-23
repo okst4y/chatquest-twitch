@@ -1,7 +1,7 @@
 import {MODES,DEFAULT_LEVELS,norm,letter,getLevel,initialState,createRound,begin,seconds,pause,endRound,next,guess,validateLevel,newId,streetViewImageUrl,normalizeAutomation,idleHint,positionMask,autoStartRound} from './engine.js';
 import {KARTA_ID,KARTA_CREDIT,KARTA_LICENSE,randomStreet} from './kartaview.js';
 import {createTwitchReader,normalizeChannel} from './twitch.js';
-import {readRoom,saveRoom,newRoom,linkFor,createObsHost,createSnapshot,makeClock} from './obs-sync.js';
+import {readRoom,saveRoom,newRoom,linkFor,createObsHost,createSnapshot,makeClock} from './obs-sync.js?v=1.3.1';
 const $=s=>document.querySelector(s), root=$('#app'),modal=$('#modal');
 const KEY='chatquest-state-v1', MAPKEY='chatquest-map-key';
 const overlay=new URLSearchParams(location.search).has('overlay');

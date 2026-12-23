@@ -1,4 +1,4 @@
-import {createEncryptedRelay} from './obs-relay.js';
+import {createEncryptedRelay} from './obs-relay.js?v=1.3.1';
 // One studio is authoritative. OBS receives only the presentation, over a
 // read-only, encrypted WebRTC data channel. PeerServer Cloud handles signaling.
 const PEER_CDNS=[

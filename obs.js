@@ -1,4 +1,4 @@
-import {roomFromLink,createObsReceiver,clockSeconds,safeFrameURL} from './obs-sync.js';
+import {roomFromLink,createObsReceiver,clockSeconds,safeFrameURL} from './obs-sync.js?v=1.3.1';
 const $=s=>document.querySelector(s),stage=$('#obs-stage'),scores=$('#obs-scores'),banner=$('#obs-banner'),round=$('#obs-round');
 const room=roomFromLink(location.href);
 let current=null,clock=null,receivedAt=0,connected=false,lastHTML='',lastFrameKey='',imageNode=null,imageAttempt=0;

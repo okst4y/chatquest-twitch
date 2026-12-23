@@ -1,0 +1,13 @@
+{
+  "name": "chatquest-twitch",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Интерактивная викторина для Twitch и OBS",
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test engine.test.mjs",
+    "check": "node --check app.js && node --check engine.js && npm test"
+  },
+  "engines": { "node": ">=20" }
+}

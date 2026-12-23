@@ -1,0 +1,103 @@
+export const MODES = {
+ letters:{title:"Буквотрон",short:"Угадай слово",desc:"Буквы или слово целиком",icon:"letters",color:"purple"},
+ year:{title:"Хронотрон",short:"Угадай год",desc:"Год уличной панорамы или фото",icon:"camera",color:"amber"},
+ semantic:{title:"Смыслотрон",short:"По смыслу",desc:"Найди слово по ассоциациям",icon:"brain",color:"cyan"}
+};
+export const DEFAULT_LEVELS = [
+ {id:"l1",mode:"letters",title:"Бытовая техника",answer:"телевизор",hint:"У этого устройства есть экран и пульт.",initial:"ер",duration:0,points:100,letterPoints:10},
+ {id:"l2",mode:"letters",title:"Космос",answer:"космонавт",hint:"Профессия человека, отправляющегося за пределы Земли.",initial:"",duration:0,points:100,letterPoints:10},
+ {id:"l3",mode:"letters",title:"Животные",answer:"хамелеон",hint:"Может менять окраску.",initial:"",duration:0,points:100,letterPoints:10},
+ {id:"y1",mode:"year",title:"Демо-фото",answer:"1969",hint:"Событие происходило во второй половине XX века.",image:"https://upload.wikimedia.org/wikipedia/commons/9/9c/Aldrin_Apollo_11.jpg",caption:"Базз Олдрин на Луне. NASA / Нил Армстронг, общественное достояние.",source:"https://commons.wikimedia.org/wiki/File:Aldrin_Apollo_11.jpg",duration:45,points:100,penalty:5},
+ {id:"y2",mode:"year",title:"Демо-фото",answer:"1903",hint:"Это произошло в самом начале XX века.",image:"https://upload.wikimedia.org/wikipedia/commons/9/95/Wrightflyer.jpg",caption:"Первый успешный полёт самолёта братьев Райт. Джон Т. Дэниелс, общественное достояние.",source:"https://commons.wikimedia.org/wiki/File:Wrightflyer.jpg",duration:45,points:100,penalty:5},
+ {id:"s1",mode:"semantic",title:"Скрытое слово",answer:"океан",hint:"Связано с природой.",related:"море:98\nвода:92\nволна:88\nглубина:82\nрыба:73\nпляж:62\nрека:58\nозеро:50\nдождь:35\nлес:14\nмашина:3",duration:0,points:100},
+ {id:"s2",mode:"semantic",title:"Скрытое слово",answer:"книга",hint:"Хранит истории и знания.",related:"чтение:97\nлитература:95\nроман:90\nстраница:88\nбиблиотека:85\nписатель:80\nтетрадь:61\nбумага:52\nгазета:40\nтелефон:12",duration:0,points:100}
+];
+export const norm = s => String(s??"").normalize("NFKC").toLowerCase().replace(/ё/g,"е").trim().replace(/\s+/g," ");
+export const letter = c => /^\p{L}$/u.test(c);
+export const getLevel=s=>s.levels.find(l=>l.id===s.round.levelId);
+export const newId=()=>globalThis.crypto?.randomUUID?.()??Math.random().toString(36).slice(2);
+export function createRound(level,now=Date.now()){
+ return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now};
+}
+export function initialState(){
+ const levels=structuredClone(DEFAULT_LEVELS);return {version:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoNext:false,delay:5}};
+}
+export function begin(s,now=Date.now()){
+ const r=s.round,l=getLevel(s);if(!l||r.status!=="ready")return false;r.status="active";r.deadline=l.duration?now+l.duration*1000:null;return true;
+}
+export function seconds(s,now=Date.now()){const r=s.round;return r.deadline?Math.max(0,Math.ceil((r.deadline-now)/1000)):r.remaining;}
+export function pause(s,now=Date.now()){const r=s.round;if(r.status==="active"){r.remaining=seconds(s,now);r.deadline=null;r.status="paused";return true;}if(r.status==="paused"){r.status="active";r.deadline=getLevel(s).duration?now+r.remaining*1000:null;return true;}return false;}
+export function score(s,name,amount){if(amount<=0)return;const key=norm(name);let p=s.scores.find(x=>x.key===key);if(!p){p={key,name,points:0,wins:0};s.scores.push(p);}p.points+=amount;}
+export function yearPoints(l,g){return Math.max(0,Number(l.points)-Math.abs(Number(l.answer)-g)*Number(l.penalty??5));}
+export function endRound(s,reason="revealed",winner=""){
+ const r=s.round,l=getLevel(s);if(r.status==="finished"||!l)return false;
+ r.remaining=seconds(s);r.status="finished";r.deadline=null;r.reason=reason;
+ if(l.mode==="year"){r.yearGuesses.forEach(g=>{g.error=Math.abs(Number(l.answer)-g.year);g.points=yearPoints(l,g.year);score(s,g.name,g.points)});r.yearGuesses.sort((a,b)=>a.error-b.error||a.time-b.time); winner=r.yearGuesses[0]?.points>0?r.yearGuesses[0].name:"";}
+ r.finishedAt=Date.now();r.winner=winner;if(winner){const p=s.scores.find(x=>x.key===norm(winner));if(p)p.wins++;}
+ s.completed++;return true;
+}
+export function next(s,id){
+ const current=getLevel(s);const matching=s.levels.filter(l=>l.mode===current?.mode);const index=matching.findIndex(l=>l.id===current?.id);
+ const l=id?s.levels.find(l=>l.id===id):matching[(index+1)%matching.length];if(!l)return false;s.round=createRound(l);return true;
+}
+export function relatedMap(l){const m=new Map();for(const line of String(l.related??"").split(/[\n;]/)){const i=line.lastIndexOf(":");if(i<1)continue;const word=norm(line.slice(0,i));const value=Number(line.slice(i+1));if(word&&Number.isFinite(value))m.set(word,Math.max(0,Math.min(99,Math.round(value))));}return m;}
+export function guess(s,name,text,now=Date.now()){
+ const l=getLevel(s),r=s.round,g=norm(text),answer=norm(l?.answer);name=String(name||"Зритель").slice(0,40);
+ if(!l||r.status!=="active")return {kind:"idle",label:"Раунд не запущен"};
+ if(r.deadline&&now>=r.deadline){endRound(s,"timeout");return {kind:"idle",label:"Время вышло"};}
+ if(!g||g.length>140)return {kind:"ignore",label:""};
+ const track=()=>{r.attempts++;if(!r.players.includes(norm(name)))r.players.push(norm(name));};
+ if(l.mode==="year"){
+  if(!/^\d{4}$/.test(g)||Number(g)<1800||Number(g)>new Date().getFullYear())return {kind:"ignore",label:"Напиши год из 4 цифр"};
+  if(r.yearGuesses.some(x=>x.key===norm(name)))return {kind:"repeat",label:"Ответ уже принят"};
+  track();r.yearGuesses.push({key:norm(name),name,year:Number(g),time:now});return {kind:"accepted",label:"Год принят"};
+ }
+ if(l.mode==="letters"){
+  if(g===answer){track();score(s,name,l.points);endRound(s,"solved",name);return {kind:"win",label:"Слово угадано",points:l.points};}
+  if(letter(g)){
+   if(r.revealed.includes(g)||r.wrong.includes(g))return {kind:"repeat",label:"Буква уже называлась"};
+   track();if(answer.includes(g)){r.revealed.push(g);score(s,name,l.letterPoints);if([...answer].filter(letter).every(c=>r.revealed.includes(c))){score(s,name,l.points);endRound(s,"solved",name);return {kind:"win",label:"Все буквы открыты",points:l.points+l.letterPoints};}return {kind:"good",label:"Буква открыта",points:l.letterPoints};}r.wrong.push(g);return {kind:"bad",label:"Нет такой буквы"};
+  }
+  if(!/^[\p{L}\s-]+$/u.test(g))return {kind:"ignore",label:"Напиши букву или слово"};
+  track();return {kind:"bad",label:"Не то слово"};
+ }
+ if(l.mode==="semantic"){
+  if(!/^[\p{L}\s-]+$/u.test(g))return {kind:"ignore",label:"Напиши слово"};
+  if(g===answer){track();score(s,name,l.points);r.guesses.unshift({word:g,name,value:100});endRound(s,"solved",name);return {kind:"win",label:"Слово угадано",points:l.points};}
+  if(r.guesses.some(x=>x.word===g))return {kind:"repeat",label:"Уже предлагали"};
+  const value=relatedMap(l).get(g);if(value===undefined)return {kind:"unknown",label:"Нет в словаре уровня"};
+  track();r.guesses.unshift({word:g,name,value});return {kind:value>=75?"good":"bad",label:"Близость "+value+"%"};
+ }
+ return {kind:"ignore",label:""};
+}
+export function validateLevel(raw){
+ const mode=raw.mode;if(!MODES[mode])throw Error("Неизвестный тип уровня");
+ const title=String(raw.title??"").trim(),answer=norm(raw.answer);if(!title||title.length>100)throw Error("Укажите название (до 100 символов)");
+ if(mode==="year"){if(!/^\d{4}$/.test(answer)||Number(answer)<1800||Number(answer)>new Date().getFullYear())throw Error("Введите год от 1800 до текущего года");}
+ else if(!/^[\p{L}\s-]+$/u.test(answer)||answer.length>40||!/[\p{L}]/u.test(answer))throw Error("Введите слово или фразу до 40 букв");
+ const numeric=(key,d,min,max)=>{const v=raw[key]===""||raw[key]===undefined?d:Number(raw[key]);if(!Number.isInteger(v)||v<min||v>max)throw Error("Проверьте числовые настройки");return v;};
+ const level={id:String(raw.id||newId()).slice(0,100),mode,title,answer,hint:String(raw.hint??"").slice(0,300),duration:numeric("duration",mode==="year"?45:0,mode==="year"?10:0,600),points:numeric("points",100,1,10000)};
+ if(mode==="letters"){level.initial=norm(raw.initial).slice(0,40);level.letterPoints=numeric("letterPoints",10,0,1000);if([...answer].filter(letter).every(c=>level.initial.includes(c)))throw Error("Не открывайте сразу все буквы");}
+ if(mode==="year"){
+ level.penalty=numeric("penalty",5,0,10000);
+ level.media=raw.media==="pano"?"pano":"photo";
+ if(level.media==="pano"){
+  level.pano=String(raw.pano??"").trim();
+  if(!/^[A-Za-z0-9_~-]{8,300}$/.test(level.pano))throw Error("Укажите ID конкретной панорамы Google");
+  level.heading=numeric("heading",0,0,359);level.pitch=numeric("pitch",0,-90,90);level.fov=numeric("fov",90,10,120);
+ }else{
+  level.image=String(raw.image??"").trim();
+  if(!/^(https:\/\/[^\s]+|data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+)$/i.test(level.image)||level.image.length>1800000)throw Error("Загрузите фотографию или вставьте HTTPS-ссылку на изображение");
+ }
+ level.caption=String(raw.caption??"").slice(0,400);level.source=/^https:\/\//.test(raw.source??"")?String(raw.source).slice(0,1000):"";
+}
+ if(mode==="semantic"){level.related=String(raw.related??"").slice(0,30000);if(!relatedMap(level).size)throw Error("Добавьте слова с оценками близости, например: море:90");}
+ return level;
+}
+
+export function streetViewImageUrl(level,key){
+ if(!key)throw Error("Добавьте ключ Google Maps в настройках.");
+ const url=new URL("https://maps.googleapis.com/maps/api/streetview");
+ url.search=new URLSearchParams({size:"640x360",pano:level.pano,heading:String(level.heading??0),pitch:String(level.pitch??0),fov:String(level.fov??90),return_error_code:"true",key:String(key)}).toString();
+ return url.href;
+}

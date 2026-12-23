@@ -51,3 +51,43 @@ test('Street View: неподвижный кадр и ограничения р�
   assert.throws(()=>streetViewImageUrl(l,''));
   assert.throws(()=>validateLevel({...l,fov:121}));
 });
+
+import {normalizePhoto,randomStreet,KARTA_ID} from './kartaview.js';
+const testPhoto={id:'123456789',shotDate:'2018-05-01 10:00:00',fileurlProc:'https://storage9.openstreetcam.org/files/photo/2022/10/6/proc/a.jpg',visibility:'public',status:'active',projection:'PLANE',width:1600,height:900,lat:50,lng:20};
+test('KartaView: год из даты съёмки, а не даты записи файла',()=>{
+ const p=normalizePhoto(testPhoto,'Тест');
+ assert.equal(p.year,'2018');
+ assert.equal(p.photoId,'123456789');
+ assert.match(p.caption,/KartaView/);
+ assert.equal(normalizePhoto({...testPhoto,shotDate:undefined,dateAdded:'2020-01-01'}),null);
+ assert.equal(normalizePhoto({...testPhoto,projection:'SPHERE'}),null);
+ assert.equal(normalizePhoto({...testPhoto,visibility:'private'}),null);
+ assert.equal(normalizePhoto({...testPhoto,fileurlProc:'https://evil.example/a.jpg'}),null);
+});
+test('KartaView: выбор через открытый API, проверка изображения и счёт',async()=>{
+ const requested=[];
+ const fetcher=async url=>{
+  requested.push(url);
+  return {ok:true,status:200,json:async()=>({result:{data:url.includes('?')?[{id:testPhoto.id,projection:'PLANE'}]:testPhoto}})};
+ };
+ const seen=[];
+ const level=await randomStreet({random:()=>.1,fetcher,loadImage:async url=>seen.push(url)});
+ assert.equal(requested.length,2);
+ assert.equal(new URL(requested[0]).hostname,'api.kartaview.org');
+ assert.equal(seen.length,1);
+ assert.equal(level.id,KARTA_ID);
+ assert.equal(level.answer,'2018');
+ const s=initialState();s.levels.push(level);next(s,level.id);begin(s,100000);
+ guess(s,'test','2017',100001);endRound(s);
+ assert.equal(s.scores[0].points,95);
+});
+test('KartaView: не повторяет фото, не подставляет ненастоящую дату',async()=>{
+ const fetcher=async()=>({ok:true,status:200,json:async()=>({result:{data:[testPhoto]}})});
+ await assert.rejects(randomStreet({fetcher,exclude:[testPhoto.id]}),/Не найден/);
+ await assert.rejects(randomStreet({fetcher,loadImage:async()=>{throw Error('offline')}}),/Не найден/);
+});
+test('KartaView: лимит не приводит к серии запросов',async()=>{
+ let calls=0;
+ await assert.rejects(randomStreet({fetcher:async()=>{calls++;return {ok:false,status:429}}}),/Лимит/);
+ assert.equal(calls,1);
+});

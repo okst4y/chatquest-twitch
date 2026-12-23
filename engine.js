@@ -1,4 +1,5 @@
-import {STREET_PACK,migrateStreetPack} from './street-pack.js';
+import {STREET_PACK,migrateStreetPack} from './street-pack.js?v=1.4.0';
+import {pickWord,wordLevel,bankSimilarity} from './word-bank.js?v=1.4.0';
 export const MODES = {
  letters:{title:"Буквотрон",short:"Угадай слово",desc:"Буквы или слово целиком",icon:"letters",color:"purple"},
  year:{title:"Хронотрон",short:"Угадай год",desc:"Год уличной панорамы или фото",icon:"camera",color:"amber"},
@@ -20,7 +21,7 @@ export function createRound(level,now=Date.now()){
  return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now,lastProgressAt:null,pausedAt:null,connectionPaused:false,autoPending:false,autoHintCount:0,revealedPositions:[]};
 }
 export function initialState(){
- const levels=structuredClone(DEFAULT_LEVELS);return {version:1,streetPackVersion:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
+ const levels=structuredClone(DEFAULT_LEVELS);return {version:1,streetPackVersion:2,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,randomWords:true,livePhotos:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
 }
 export function begin(s,now=Date.now()){
  const r=s.round,l=getLevel(s);if(!l||r.status!=="ready")return false;r.status="active";r.lastProgressAt=now;r.pausedAt=null;r.connectionPaused=false;r.autoPending=false;r.deadline=l.duration?now+l.duration*1000:null;return true;
@@ -38,7 +39,7 @@ export function normalizeAutomation(s,now=Date.now()){
  migrateStreetPack(s,createRound);
  const settings=s.settings??(s.settings={});
  if(settings.automationVersion!==1){settings.autoStart=true;settings.autoNext=true;settings.autoHints=true;settings.hintInterval=15;settings.automationVersion=1;settings.twitchEnabled=Boolean(s.channel);}
- settings.autoStart=settings.autoStart!==false;settings.autoNext=settings.autoNext!==false;settings.autoHints=settings.autoHints!==false;
+ settings.randomWords=settings.randomWords!==false;settings.livePhotos=settings.livePhotos!==false;settings.autoStart=settings.autoStart!==false;settings.autoNext=settings.autoNext!==false;settings.autoHints=settings.autoHints!==false;
  settings.hintInterval=Math.max(5,Math.min(120,Number(settings.hintInterval)||15));
  settings.delay=Math.max(2,Math.min(60,Number(settings.delay)||5));
  const r=s.round;
@@ -92,9 +93,38 @@ export function endRound(s,reason="revealed",winner=""){
  r.finishedAt=Date.now();r.winner=winner;if(winner){const p=s.scores.find(x=>x.key===norm(winner));if(p)p.wins++;}
  s.completed++;return true;
 }
+const defaultIds=new Set(DEFAULT_LEVELS.map(l=>l.id));
+export function pickUnseen(choices,history=[],random=Math.random){
+ if(!choices.length)return null;
+ const used=new Set(history),fresh=choices.filter(l=>!used.has(l.id)),withoutLast=choices.filter(l=>l.id!==history.at(-1)),pool=fresh.length?fresh:withoutLast.length?withoutLast:choices;
+ const level=pool[Math.min(pool.length-1,Math.floor(random()*pool.length))];
+ return {level,history:[...(fresh.length?history:[]),level.id]};
+}
+export function randomRound(s,mode=getLevel(s)?.mode,random=Math.random){
+ if(!MODES[mode])return false;
+ const current=getLevel(s);
+ if(mode!=='year'&&s.settings.randomWords!==false){
+  const custom=s.levels.filter(l=>l.mode===mode&&!l.generated&&!defaultIds.has(l.id)&&l.id!==current?.id);
+  if(custom.length&&random()<0.15){s.round=createRound(custom[Math.floor(random()*custom.length)]);return true;}
+  s.wordHistory??={};
+  let history=s.wordHistory[mode]||[];
+  if(current?.mode===mode&&!history.includes(current.answer))history=[...history,current.answer];
+  const result=pickWord(history,random);
+  s.wordHistory[mode]=result.history;
+  const level=wordLevel(result.entry,mode),index=s.levels.findIndex(l=>l.id===level.id);
+  if(index<0)s.levels.push(level);else s.levels[index]=level;
+  s.round=createRound(level);return true;
+ }
+ const candidates=s.levels.filter(l=>l.mode===mode&&!l.generated&&l.provider!=='kartaview'&&(!s.settings.widgetMode||l.media!=='pano'));
+ if(!candidates.length)return false;
+ s.roundHistory??={};
+ const history=s.roundHistory[mode]||[];
+ const result=pickUnseen(candidates,current?.mode===mode&&!history.includes(current.id)?[...history,current.id]:history,random);
+ s.roundHistory[mode]=result.history;s.round=createRound(result.level);return true;
+}
 export function next(s,id){
- const current=getLevel(s);const matching=s.levels.filter(l=>l.mode===current?.mode);const index=matching.findIndex(l=>l.id===current?.id);
- const l=id?s.levels.find(l=>l.id===id):matching[(index+1)%matching.length];if(!l)return false;s.round=createRound(l);return true;
+ if(!id)return randomRound(s);
+ const l=s.levels.find(l=>l.id===id);if(!l)return false;s.round=createRound(l);return true;
 }
 export function relatedMap(l){const m=new Map();for(const line of String(l.related??"").split(/[\n;]/)){const i=line.lastIndexOf(":");if(i<1)continue;const word=norm(line.slice(0,i));const value=Number(line.slice(i+1));if(word&&Number.isFinite(value))m.set(word,Math.max(0,Math.min(99,Math.round(value))));}return m;}
 export function guess(s,name,text,now=Date.now()){
@@ -121,7 +151,7 @@ export function guess(s,name,text,now=Date.now()){
   if(!/^[\p{L}\s-]+$/u.test(g))return {kind:"ignore",label:"Напиши слово"};
   if(g===answer){track();score(s,name,l.points);r.guesses.unshift({word:g,name,value:100});endRound(s,"solved",name);return {kind:"win",label:"Слово угадано",points:l.points};}
   if(r.guesses.some(x=>x.word===g))return {kind:"repeat",label:"Уже предлагали"};
-  const value=relatedMap(l).get(g);if(value===undefined)return {kind:"unknown",label:"Нет в словаре уровня"};
+  const value=relatedMap(l).get(g)??bankSimilarity(l,g);if(value===undefined)return {kind:"unknown",label:"Нет в словаре уровня"};
   track();if(!r.guesses.length||value>Math.max(...r.guesses.map(x=>x.value)))r.lastProgressAt=now;r.guesses.unshift({word:g,name,value});return {kind:value>=75?"good":"bad",label:"Близость "+value+"%"};
  }
  return {kind:"ignore",label:""};

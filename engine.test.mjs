@@ -198,13 +198,13 @@ test('Миграция заменяет только старые демо-фо�
  const edited={id:'y2',mode:'year',title:'Моё фото',answer:'2021',image:'https://example.com/photo.jpg'};
  s.levels=[s.levels[0],demo,edited];s.round.levelId=demo.id;s.scores=[{key:'test',name:'test',points:42}];
  normalizeAutomation(s);assert.equal(s.round.levelId,'street-vn');assert.ok(s.levels.includes(edited));
- assert.equal(s.levels.filter(l=>l.provider==='commons').length,13);assert.ok(!s.levels.some(l=>l.id==='y1'));
- assert.equal(s.scores[0].points,42);normalizeAutomation(s);assert.equal(s.levels.filter(l=>l.provider==='commons').length,13);
+ assert.equal(s.levels.filter(l=>l.provider==='commons').length,29);assert.ok(!s.levels.some(l=>l.id==='y1'));
+ assert.equal(s.scores[0].points,42);normalizeAutomation(s);assert.equal(s.levels.filter(l=>l.provider==='commons').length,29);
  s.levels=s.levels.filter(l=>l.id!=='street-us');normalizeAutomation(s);assert.ok(!s.levels.some(l=>l.id==='street-us'));
 });
-test('Архив содержит 13 датированных кадров, лицензии и источники, без космоса и самолёта',()=>{
- assert.equal(STREET_PACK.length,13);
- assert.equal(new Set(STREET_PACK.map(l=>l.id)).size,13);
+test('Архив содержит 29 датированных кадров, лицензии и источники, без космоса и самолёта',()=>{
+ assert.equal(STREET_PACK.length,29);
+ assert.equal(new Set(STREET_PACK.map(l=>l.id)).size,29);
  for(const l of STREET_PACK){assert.equal(validateLevel(l).provider,'commons');assert.match(l.source,/^https:\/\/commons.wikimedia.org\/wiki\/File:/);assert.ok(l.credit&&l.license);assert.ok(!l.title.includes(l.answer));}
 });
 test('Twitch: ссылка на канал и подтверждение JOIN для тихого чата',()=>{
@@ -285,4 +285,74 @@ test('OBS: удалённая синхронизация через резерв
  const host=createObsHost(room,{snapshot:()=>createSnapshot({roundId:'r'+number,roundNumber:number,html:'<div>Экран</div>',scores:[],clock:{duration:0,milliseconds:0,running:false}}),onStatus:s=>statuses.push(s),peerFactory:noPeer,relayFactory,local:false});
  const user=createObsReceiver(room,{onData:m=>received.push(m),peerFactory:noPeer,relayFactory,local:false});
  try{await new Promise(r=>setTimeout(r,15));assert.equal(received.at(-1).roundNumber,1);assert.equal(statuses.at(-1).relays,1);number=2;host.publish();await new Promise(r=>setTimeout(r,10));assert.equal(received.at(-1).roundNumber,2);}finally{user.stop();host.stop();}
+});
+
+import {WORD_BANK,pickWord,wordLevel} from './word-bank.js';
+import {randomRound,pickUnseen} from './engine.js';
+import {widgetLink,parseWidget,widgetStorageKey,widgetState} from './widget-config.js';
+test('База слов: уникальные слова, валидные задания и полный цикл без повторов',()=>{
+ assert.ok(WORD_BANK.length>=700);assert.equal(new Set(WORD_BANK.map(w=>w.word)).size,WORD_BANK.length);
+ let history=[];
+ for(let i=0;i<WORD_BANK.length;i++){
+  const p=pickWord(history,()=>0);assert.ok(!history.includes(p.entry.word));history=p.history;
+  assert.equal(validateLevel(wordLevel(p.entry,'letters')).answer,p.entry.word);
+  assert.equal(validateLevel(wordLevel(p.entry,'semantic')).answer,p.entry.word);
+ }
+ assert.equal(history.length,WORD_BANK.length);assert.equal(pickWord(history,()=>0).history.length,1);
+});
+test('Автоматические словесные раунды меняются, семантика работает на базе',()=>{
+ const s=initialState();randomRound(s,'letters',()=>0);const first=getLevel(s).answer;
+ randomRound(s,'letters',()=>0);assert.notEqual(getLevel(s).answer,first);
+ begin(s);assert.equal(guess(s,'test',getLevel(s).answer).kind,'win');
+ randomRound(s,'semantic',()=>0);const l=getLevel(s);begin(s);
+ const other=WORD_BANK.find(w=>w.group===WORD_BANK.find(x=>x.word===l.answer).group&&w.word!==l.answer);
+ assert.equal(guess(s,'test',other.word).kind,'good');assert.equal(guess(s,'test',l.answer).kind,'win');
+});
+test('Архив случайный без повторов, до исчерпания списка',()=>{
+ let history=[];for(let i=0;i<STREET_PACK.length;i++){const p=pickUnseen(STREET_PACK,history,()=>0);assert.ok(!history.includes(p.level.id));history=p.history;}
+ assert.equal(history.length,29);assert.notEqual(pickUnseen(STREET_PACK,history,()=>0).level.id,history.at(-1));
+});
+test('OBS автономная ссылка переносит канал, режим и правила, но не ключи и студийную паузу',()=>{
+ const s=initialState();s.channel='mushketzabey';s.settings.obsMode='mixed';s.settings.hintInterval=9;s.settings.delay=3;
+ s.settings.secret='private-token';s.scores=[{name:'Private Player',points:99}];s.messages=[{text:'private text'}];begin(s);pause(s);
+ s.levels.push(validateLevel({mode:'letters',id:'custom',title:'Мой уровень',answer:'брусника',points:100,letterPoints:10}));
+ s.levels.push(validateLevel({mode:'year',id:'custom-pano',title:'Панорама',answer:'2019',media:'pano',pano:'ABCDEFGHijkl1234'}));
+ const result=widgetLink(s,'https://example.com/quiz/');
+ assert.equal(result.skipped,1);assert.match(result.url,/widget\.html\?channel=mushketzabey/);assert.ok(!result.url.includes('private-token')&&!result.url.includes('Private%20Player')&&!result.url.includes('private%20text'));
+ const config=parseWidget(result.url);assert.equal(config.mode,'mixed');assert.equal(config.settings.hintInterval,9);assert.equal(config.levels.length,1);
+ const receiver=widgetState(config,null,()=>0.5);assert.equal(receiver.channel,s.channel);assert.equal(receiver.round.status,'ready');assert.equal(receiver.scores.length,0);
+ assert.equal(receiver.settings.autoStart,true);assert.equal(receiver.settings.autoNext,true);
+ assert.ok(receiver.levels.some(l=>l.id==='custom'));assert.ok(!receiver.levels.some(l=>l.id==='custom-pano'));
+ assert.ok(autoStartRound(receiver,true,1000));assert.equal(receiver.round.status,'active');
+ const preview=new URL(result.url);preview.searchParams.set('preview','1');assert.notEqual(widgetStorageKey(config),widgetStorageKey(parseWidget(preview.href)));
+});
+test('OBS изолированная сессия сохраняет очки после обновления и возобновляет чат',()=>{
+ const s=initialState();s.channel='mushketzabey';const config=parseWidget(widgetLink(s,'https://example.com/quiz/','letters').url);
+ const state=widgetState(config,null,()=>0);begin(state,1000);guess(state,'viewer',getLevel(state).answer,2000);
+ const revived=widgetState(config,JSON.parse(JSON.stringify(state)),()=>0.9);
+ assert.equal(revived.scores[0].points,100);assert.equal(revived.round.status,'finished');
+ const noChannel=parseWidget('https://example.com/widget.html?channel=%3Cbad%3E');assert.equal(noChannel.channel,'');
+});
+test('OBS запускает игровой движок непосредственно после IRC JOIN, без студии',()=>{
+ const config=parseWidget('https://example.com/widget.html?channel=mushketzabey&mode=letters');
+ const state=widgetState(config,null,()=>0);
+ let socket;
+ class FakeSocket{constructor(){socket=this;this.sent=[];}send(x){this.sent.push(x);}close(){}}
+ const reader=createTwitchReader({WebSocketClass:FakeSocket,onStatus:x=>{if(x==='connected')autoStartRound(state,true);},onMessage:m=>guess(state,m.name,m.text),schedule:()=>0,cancel:()=>{},random:()=>0.1});
+ assert.ok(reader.start(config.channel));socket.onopen();socket.onmessage({data:':tmi.twitch.tv 001 justinfan18999 :Welcome'});
+ socket.onmessage({data:':tmi.twitch.tv ROOMSTATE #mushketzabey'});
+ assert.equal(state.round.status,'active');
+ socket.onmessage({data:':viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #mushketzabey :'+getLevel(state).answer});
+ assert.equal(state.round.status,'finished');assert.equal(state.scores[0].points,100);
+ reader.stop();
+});
+
+import {normalizeCommons,randomCommons} from './commons-street.js';
+test('Динамический Wikimedia: использует дату съёмки, проверяет фото, автора и лицензию',async()=>{
+ const raw={pageid:123,title:'File:Street example.jpg',imageinfo:[{mime:'image/jpeg',width:1600,height:1000,thumburl:'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/example.jpg/960px-example.jpg',url:'https://upload.wikimedia.org/wikipedia/commons/a/ab/example.jpg',extmetadata:{DateTimeOriginal:{value:'2013-04-04 18:25'},LicenseShortName:{value:'CC BY-SA 4.0'},LicenseUrl:{value:'https://creativecommons.org/licenses/by-sa/4.0/'},Artist:{value:'<a>Example author</a>'}}}]};
+ assert.equal(normalizeCommons(raw).answer,'2013');assert.match(normalizeCommons(raw).credit,/Example author/);
+ const missing=structuredClone(raw);delete missing.imageinfo[0].extmetadata.DateTimeOriginal;assert.equal(normalizeCommons(missing),null);
+ const invalid=structuredClone(raw);invalid.imageinfo[0].extmetadata.LicenseShortName.value='All rights reserved';assert.equal(normalizeCommons(invalid),null);
+ const l=await randomCommons({fetcher:async url=>{assert.equal(new URL(url).searchParams.get('origin'),'*');return {ok:true,json:async()=>({query:{pages:[raw]}})};},loadImage:async()=>{},random:()=>0.5});
+ assert.equal(l.answer,'2013');assert.equal(l.generated,true);assert.equal(l.photoId,'commons:123');
 });

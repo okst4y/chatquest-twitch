@@ -38,40 +38,45 @@ export function normalizePhoto(photo,city=''){
 export function makeStreetLevel(photo,image){
  return {id:KARTA_ID,mode:'year',media:'photo',provider:'kartaview',photoId:photo.photoId,title:'Случайная улица KartaView',answer:photo.year,image,caption:photo.caption,source:photo.source,hint:'',duration:45,points:100,penalty:5};
 }
-async function request(url,fetcher){
- const response=await fetcher(url,{signal:AbortSignal.timeout(10000),credentials:'omit'});
+async function request(url,fetcher,signal){
+ const timeout=AbortSignal.timeout(5000);
+ const response=await fetcher(url,{signal:signal&&typeof AbortSignal.any==='function'?AbortSignal.any([signal,timeout]):timeout,credentials:'omit'});
  if(response.status===429)throw Object.assign(Error('Лимит KartaView исчерпан. Попробуйте позже.'),{rateLimit:true});
  if(!response.ok)throw Error('KartaView: HTTP '+response.status);
  const json=await response.json();
  if(json.status?.httpCode>=400)throw Error('KartaView: '+json.status.httpCode);
  return json.result?.data;
 }
-export async function randomStreet({exclude=[],fetcher=globalThis.fetch,loadImage,random=Math.random}={}){
+export async function randomStreet({exclude=[],fetcher=globalThis.fetch,loadImage,random=Math.random,signal}={}){
+ const alive=()=>{if(signal?.aborted)throw Error('KartaView не успел загрузить кадр.');};
  const excluded=new Set(exclude.map(String));
  let hadResponse=false;
  const locations=shuffle(LOCATIONS,random).slice(0,3);
  // A documented, densely covered location is a last-resort search, not a synthetic photo.
  if(!locations.some(l=>l[0]==='Джакарта'))locations.push(LOCATIONS.find(l=>l[0]==='Джакарта'));
  for(const [city,[lat,lng]] of locations){
+  alive();
   let list;
   try{
    const url=new URL(API);
    url.search=new URLSearchParams({lat:String(lat),lng:String(lng),zoomLevel:'15',join:'sequence',orderBy:'id',orderDirection:city==='Джакарта'?'desc':random()<.5?'asc':'desc'});
-   list=await request(url.href,fetcher);hadResponse=true;
+   list=await request(url.href,fetcher,signal);hadResponse=true;
   }catch(e){if(e.rateLimit)throw e;continue;}
   if(!Array.isArray(list))continue;
   const candidates=shuffle(list.filter(p=>p&&/^\d+$/.test(String(p.id??''))&&!excluded.has(String(p.id))&&isFlat(p)),random).slice(0,3);
   for(const candidate of candidates){
+   alive();
    let photo=normalizePhoto(candidate,city);
    if(!photo){
     try{
-     const detail=await request(API+candidate.id,fetcher);
+     const detail=await request(API+candidate.id,fetcher,signal);
      photo=normalizePhoto(Array.isArray(detail)?detail[0]:detail,city);
     }catch(e){if(e.rateLimit)throw e;}
    }
    if(!photo)continue;
    for(const image of photo.images.slice(0,4)){
-    try{if(loadImage)await loadImage(image);return makeStreetLevel(photo,image);}catch{}
+    alive();
+    try{if(loadImage)await loadImage(image);alive();return makeStreetLevel(photo,image);}catch{}
    }
   }
  }

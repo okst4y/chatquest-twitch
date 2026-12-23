@@ -1,8 +1,9 @@
-// Anonymous, read-only IRC connection to the public Twitch chat.
-// No user credentials, OAuth token, or outbound PRIVMSG.
+// Anonymous, read-only IRC connection to public Twitch chat.
 export const TWITCH_URL='wss://irc-ws.chat.twitch.tv:443';
 export function normalizeChannel(value){
- const channel=String(value??'').trim().replace(/^#/,'').toLowerCase();
+ let channel=String(value??'').trim();
+ if(/^https?:\/\//i.test(channel)){try{const u=new URL(channel);if(!/^(www\.|m\.)?twitch\.tv$/i.test(u.hostname))return '';channel=u.pathname.split('/').filter(Boolean)[0]||'';}catch{return '';}}
+ channel=channel.replace(/^#/,'').toLowerCase();
  return /^[a-z0-9_]{1,25}$/.test(channel)?channel:'';
 }
 export function parseIRC(line){
@@ -20,10 +21,10 @@ export function chatMessage(message,channel){
  if(!/^[a-z0-9_]{1,25}$/.test(login)||!message.trailing)return null;
  return {name:login,text:message.trailing,id:message.tags.id||''};
 }
-export function createTwitchReader({WebSocketClass=globalThis.WebSocket,onStatus=()=>{},onMessage=()=>{},schedule=setTimeout,cancel=clearTimeout,random=Math.random}={}){
- let ws=null,channel='',wanted=false,retry=0,retryTimer=null,joinTimer=null,guest='',joined=false;
+export function createTwitchReader({WebSocketClass=globalThis.WebSocket,onStatus=()=>{},onMessage=()=>{},schedule=setTimeout,cancel=clearTimeout,random=Math.random,now=Date.now}={}){
+ let ws=null,channel='',wanted=false,retry=0,retryTimer=null,deadlineTimer=null,joinFallback=null,heartbeat=null,guest='',joined=false,lastFrame=0;
  const seen=new Set(),recent=[];
- function clearTimers(){if(retryTimer!==null)cancel(retryTimer);if(joinTimer!==null)cancel(joinTimer);retryTimer=joinTimer=null;}
+ function clearTimers(){for(const t of [retryTimer,deadlineTimer,joinFallback,heartbeat])if(t!==null)cancel(t);retryTimer=deadlineTimer=joinFallback=heartbeat=null;}
  function release(){const old=ws;ws=null;joined=false;if(old)try{old.close();}catch{}}
  function stop({silent=false}={}){wanted=false;clearTimers();release();retry=0;if(!silent)onStatus('offline','Чат отключён.');}
  function reconnect(message){
@@ -32,32 +33,55 @@ export function createTwitchReader({WebSocketClass=globalThis.WebSocket,onStatus
   onStatus('reconnecting',message+' Повтор через '+Math.round(wait/1000)+' сек.');
   retryTimer=schedule(open,wait);
  }
- function markJoined(){
-  if(joined)return;joined=true;retry=0;if(joinTimer!==null){cancel(joinTimer);joinTimer=null;}onStatus('connected','Публичный чат #'+channel+' подключён.');
+ function keepAlive(socket){
+  heartbeat=schedule(()=>{if(ws!==socket)return;
+   if(now()-lastFrame>90000){reconnect('Twitch перестал отвечать.');return;}
+   try{socket.send('PING :tmi.twitch.tv');keepAlive(socket);}catch{reconnect('Связь с Twitch прервана.');}
+  },60000);
+ }
+ function markJoined(socket){
+  if(joined)return;joined=true;retry=0;
+  if(deadlineTimer!==null){cancel(deadlineTimer);deadlineTimer=null;}
+  if(joinFallback!==null){cancel(joinFallback);joinFallback=null;}
+  onStatus('connected','Публичный чат #'+channel+' подключён.');keepAlive(socket);
  }
  function open(){
   retryTimer=null;if(!wanted)return;
-  onStatus('connecting','Подключаемся к публичному чату #'+channel+'…');
+  onStatus('connecting','Открываем защищённый WebSocket Twitch…');
   let socket;try{socket=new WebSocketClass(TWITCH_URL);}catch{reconnect('WebSocket недоступен.');return;}
-  ws=socket;guest='justinfan'+Math.floor(10000000+random()*89999999);
-  joinTimer=schedule(()=>{if(ws===socket&&!joined)reconnect('Twitch не подтвердил вход в канал.');},15000);
-  socket.onopen=()=>{if(ws!==socket)return;try{
-   socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands\r\nPASS SCHMOOPIIE\r\nNICK '+guest+'\r\nJOIN #'+channel+'\r\n');
-  }catch{reconnect('Не удалось отправить запрос подключения.');}};
-  socket.onmessage=event=>{if(ws!==socket)return;for(const line of String(event.data).split(/\r?\n/)){
+  ws=socket;guest='justinfan'+Math.floor(10000+random()*89999);
+  let requestedJoin=false,opened=false;
+  const sendJoin=()=>{if(ws!==socket||requestedJoin)return;requestedJoin=true;
+   if(joinFallback!==null){cancel(joinFallback);joinFallback=null;}
+   try{socket.send('JOIN #'+channel);onStatus('connecting','Входим в публичный чат #'+channel+'…');}catch{reconnect('Не удалось отправить JOIN.');}
+  };
+  deadlineTimer=schedule(()=>{if(ws===socket&&!joined)reconnect(opened?'Twitch не подтвердил вход в #'+channel+'. Проверьте название канала.':'Не удалось открыть WebSocket Twitch. Проверьте сеть, расширения и фильтрацию трафика.');},15000);
+  socket.onopen=()=>{if(ws!==socket)return;opened=true;lastFrame=now();
+   onStatus('connecting','WebSocket открыт. Гостевой вход Twitch…');
+   try{
+    // One IRC command per WebSocket frame, as supported by Twitch clients.
+    socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands twitch.tv/membership');
+    socket.send('PASS SCHMOOPIIE');
+    socket.send('NICK '+guest);
+    // Normally 001 triggers JOIN. Also tolerate a server that omits its greeting.
+    joinFallback=schedule(sendJoin,1500);
+   }catch{reconnect('Не удалось отправить запрос подключения.');}
+  };
+  socket.onmessage=event=>{if(ws!==socket)return;lastFrame=now();for(const line of String(event.data).split(/\r?\n/)){
    if(ws!==socket)break;
    const msg=parseIRC(line);if(!msg)continue;
-   if(msg.command==='PING'){try{socket.send('PONG '+(msg.trailing?':'+msg.trailing:msg.params.join(' '))+'\r\n');}catch{reconnect('Связь с Twitch прервана.');}continue;}
+   if(msg.command==='PING'){try{socket.send('PONG '+(msg.trailing?':'+msg.trailing:msg.params.join(' ')));}catch{reconnect('Связь с Twitch прервана.');}continue;}
    if(msg.command==='RECONNECT'){reconnect('Twitch запросил переподключение.');break;}
+   if(msg.command==='001'||msg.command==='376'){sendJoin();continue;}
    if(msg.command==='NOTICE'&&(/Login authentication failed|Improperly formatted auth|Invalid NICK|Login unsuccessful/i.test(msg.trailing)||['msg_channel_suspended','msg_banned','msg_room_not_found'].includes(msg.tags['msg-id']))){
     stop({silent:true});onStatus('offline','Twitch отказал в гостевом подключении: '+msg.trailing);break;
    }
-   if((msg.command==='ROOMSTATE'&&msg.params[0]?.toLowerCase()==='#'+channel)||(msg.command==='JOIN'&&msg.prefix.split('!')[0].toLowerCase()===guest&&(msg.params[0]||msg.trailing).toLowerCase()==='#'+channel)||(msg.command==='366'&&msg.params.some(p=>p.toLowerCase()==='#'+channel)))markJoined();
+   if((msg.command==='ROOMSTATE'&&msg.params[0]?.toLowerCase()==='#'+channel)||(msg.command==='JOIN'&&msg.prefix.split('!')[0].toLowerCase()===guest&&(msg.params[0]||msg.trailing).toLowerCase()==='#'+channel)||(msg.command==='366'&&msg.params.some(p=>p.toLowerCase()==='#'+channel)))markJoined(socket);
    const message=chatMessage(msg,channel);if(!message)continue;
-   markJoined();if(message.id){if(seen.has(message.id))continue;seen.add(message.id);recent.push(message.id);if(recent.length>500)seen.delete(recent.shift());}
+   markJoined(socket);if(message.id){if(seen.has(message.id))continue;seen.add(message.id);recent.push(message.id);if(recent.length>500)seen.delete(recent.shift());}
    onMessage(message);
   }};
-  socket.onerror=()=>{if(ws===socket)reconnect('Не удалось подключиться к Twitch.');};
+  socket.onerror=()=>{if(ws===socket)reconnect(opened?'Ошибка связи с Twitch.':'WebSocket Twitch недоступен. Проверьте сеть или блокировку WebSocket.');};
   socket.onclose=()=>{if(ws===socket)reconnect('Соединение с Twitch закрыто.');};
  }
  return {start(value){const next=normalizeChannel(value);if(!next)return false;stop({silent:true});if(next!==channel){seen.clear();recent.length=0;}channel=next;wanted=true;open();return true;},stop};

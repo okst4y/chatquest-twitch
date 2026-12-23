@@ -20,10 +20,10 @@ test('Буквотрон: последняя буква завершает сл�
   assert.equal(s.scores.find(x=>x.name==='Б').points,110);
 });
 test('Хронотрон: один ответ от участника, очки за погрешность',()=>{
-  const s=initialState();next(s,'y1');begin(s,100000);
-  assert.equal(guess(s,'x','1969',100001).kind,'accepted');
-  assert.equal(guess(s,'X','1970',100002).kind,'repeat');
-  assert.equal(guess(s,'y','1974',100003).kind,'accepted');
+  const s=initialState();next(s,'street-vn');begin(s,100000);
+  assert.equal(guess(s,'x','2014',100001).kind,'accepted');
+  assert.equal(guess(s,'X','2015',100002).kind,'repeat');
+  assert.equal(guess(s,'y','2019',100003).kind,'accepted');
   endRound(s);assert.deepEqual(s.round.yearGuesses.map(g=>g.points),[100,75]);
   assert.equal(s.round.winner,'x');
 });
@@ -34,7 +34,7 @@ test('Смыслотрон: авторские ранги и неизвестн�
   assert.equal(guess(s,'z','океан').kind,'win');
 });
 test('Таймер сохраняет время на паузе',()=>{
-  const s=initialState();next(s,'y1');begin(s,100000);
+  const s=initialState();next(s,'street-vn');begin(s,100000);
   assert.equal(seconds(s,105000),40);pause(s,105000);
   assert.equal(seconds(s,200000),40);pause(s,200000);
   assert.equal(seconds(s,201000),39);
@@ -137,11 +137,11 @@ test('Автоподсказка не начисляет очки и завер�
  assert.equal(s.scores.length,0);
 });
 test('Хронотрон: открывает позиции года, не показывает весь год до завершения',()=>{
- const s=initialState();next(s,'y1');begin(s,100000);
+ const s=initialState();next(s,'street-vn');begin(s,100000);
  idleHint(s,115000);
- assert.deepEqual(positionMask(getLevel(s),s.round),['_','_','_','9']);
+ assert.deepEqual(positionMask(getLevel(s),s.round),['_','_','_','4']);
  idleHint(s,130000);
- assert.deepEqual(positionMask(getLevel(s),s.round),['_','9','_','9']);
+ assert.deepEqual(positionMask(getLevel(s),s.round),['_','0','_','4']);
  assert.equal(idleHint(s,145000),false);
  assert.equal(s.round.status,'active'); // round clock independently finishes at this point
 });
@@ -177,9 +177,9 @@ test('Twitch IRC: гостевой вход, PING/PONG, реальные соо�
   schedule:(fn,delay)=>{const id=++seq;timers.set(id,{fn,delay});return id;},cancel:id=>timers.delete(id),random:()=>0.1});
  assert.equal(reader.start('My_Channel'),true);
  const ws=sockets[0];assert.equal(ws.url,TWITCH_URL);ws.onopen();
- assert.match(ws.sent[0],/NICK justinfan\d+/);assert.match(ws.sent[0],/JOIN #my_channel/);
- assert.doesNotMatch(ws.sent[0],/oauth:|PRIVMSG/);
- ws.onmessage({data:':tmi.twitch.tv 001 justinfan18999999 :Welcome\r\n'});assert.equal(statuses.at(-1),'connecting');
+ assert.match(ws.sent[0],/CAP REQ.*membership/);assert.match(ws.sent[2],/^NICK justinfan\d+$/);assert.equal(ws.sent.length,3);
+ assert.doesNotMatch(ws.sent.join(' '),/oauth:|PRIVMSG/);
+ ws.onmessage({data:':tmi.twitch.tv 001 justinfan18999999 :Welcome\r\n'});assert.equal(statuses.at(-1),'connecting');assert.equal(ws.sent.at(-1),'JOIN #my_channel');
  ws.onmessage({data:'@room-id=1 :tmi.twitch.tv ROOMSTATE #my_channel\r\nPING :tmi.twitch.tv\r\n'});
  assert.equal(statuses.at(-1),'connected');assert.match(ws.sent.at(-1),/^PONG :tmi.twitch.tv/);
  const line='@id=xyz :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #my_channel :кот';
@@ -188,4 +188,33 @@ test('Twitch IRC: гостевой вход, PING/PONG, реальные соо�
  ws.onmessage({data:':tmi.twitch.tv RECONNECT\r\n'});assert.equal(statuses.at(-1),'reconnecting');
  const job=[...timers.values()][0];assert.equal(job.delay,1000);job.fn();assert.equal(sockets.length,2);
  reader.stop();assert.equal(statuses.at(-1),'offline');assert.equal(sockets[1].closed,true);
+});
+
+import {STREET_PACK} from './street-pack.js';
+test('Миграция заменяет только старые демо-фото, сохраняет пользовательские уровни и очки',()=>{
+ const s=initialState();
+ delete s.streetPackVersion;
+ const demo={id:'y1',mode:'year',title:'Демо-фото',answer:'1969',image:'https://upload.wikimedia.org/wikipedia/commons/9/9c/Aldrin_Apollo_11.jpg'};
+ const edited={id:'y2',mode:'year',title:'Моё фото',answer:'2021',image:'https://example.com/photo.jpg'};
+ s.levels=[s.levels[0],demo,edited];s.round.levelId=demo.id;s.scores=[{key:'test',name:'test',points:42}];
+ normalizeAutomation(s);assert.equal(s.round.levelId,'street-vn');assert.ok(s.levels.includes(edited));
+ assert.equal(s.levels.filter(l=>l.provider==='commons').length,13);assert.ok(!s.levels.some(l=>l.id==='y1'));
+ assert.equal(s.scores[0].points,42);normalizeAutomation(s);assert.equal(s.levels.filter(l=>l.provider==='commons').length,13);
+ s.levels=s.levels.filter(l=>l.id!=='street-us');normalizeAutomation(s);assert.ok(!s.levels.some(l=>l.id==='street-us'));
+});
+test('Архив содержит 13 датированных кадров, лицензии и источники, без космоса и самолёта',()=>{
+ assert.equal(STREET_PACK.length,13);
+ assert.equal(new Set(STREET_PACK.map(l=>l.id)).size,13);
+ for(const l of STREET_PACK){assert.equal(validateLevel(l).provider,'commons');assert.match(l.source,/^https:\/\/commons.wikimedia.org\/wiki\/File:/);assert.ok(l.credit&&l.license);assert.ok(!l.title.includes(l.answer));}
+});
+test('Twitch: ссылка на канал и подтверждение JOIN для тихого чата',()=>{
+ assert.equal(normalizeChannel('https://www.twitch.tv/Mushketzabey'),'mushketzabey');
+ assert.equal(normalizeChannel('https://example.com/mushketzabey'),'');
+ const sockets=[],statuses=[],timers=new Map();let seq=0;
+ class FakeSocket{constructor(){sockets.push(this);this.sent=[];}send(x){this.sent.push(x);}close(){}}
+ const reader=createTwitchReader({WebSocketClass:FakeSocket,onStatus:x=>statuses.push(x),random:()=>0.1,schedule:(f,d)=>{timers.set(++seq,{f,d});return seq;},cancel:i=>timers.delete(i)});
+ reader.start('mushketzabey');const ws=sockets[0];ws.onopen();
+ ws.onmessage({data:':tmi.twitch.tv 001 justinfan18999 :Welcome'});
+ const guest=ws.sent[2].slice(5);ws.onmessage({data:':'+guest+'!'+guest+'@'+guest+'.tmi.twitch.tv JOIN #mushketzabey'});
+ assert.equal(statuses.at(-1),'connected');assert.ok(ws.sent.includes('JOIN #mushketzabey'));assert.ok([...timers.values()].some(t=>t.d===60000));reader.stop();
 });

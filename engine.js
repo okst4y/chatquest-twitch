@@ -1,3 +1,4 @@
+import {STREET_PACK,migrateStreetPack} from './street-pack.js';
 export const MODES = {
  letters:{title:"Буквотрон",short:"Угадай слово",desc:"Буквы или слово целиком",icon:"letters",color:"purple"},
  year:{title:"Хронотрон",short:"Угадай год",desc:"Год уличной панорамы или фото",icon:"camera",color:"amber"},
@@ -7,8 +8,7 @@ export const DEFAULT_LEVELS = [
  {id:"l1",mode:"letters",title:"Бытовая техника",answer:"телевизор",hint:"У этого устройства есть экран и пульт.",initial:"ер",duration:0,points:100,letterPoints:10},
  {id:"l2",mode:"letters",title:"Космос",answer:"космонавт",hint:"Профессия человека, отправляющегося за пределы Земли.",initial:"",duration:0,points:100,letterPoints:10},
  {id:"l3",mode:"letters",title:"Животные",answer:"хамелеон",hint:"Может менять окраску.",initial:"",duration:0,points:100,letterPoints:10},
- {id:"y1",mode:"year",title:"Демо-фото",answer:"1969",hint:"Событие происходило во второй половине XX века.",image:"https://upload.wikimedia.org/wikipedia/commons/9/9c/Aldrin_Apollo_11.jpg",caption:"Базз Олдрин на Луне. NASA / Нил Армстронг, общественное достояние.",source:"https://commons.wikimedia.org/wiki/File:Aldrin_Apollo_11.jpg",duration:45,points:100,penalty:5},
- {id:"y2",mode:"year",title:"Демо-фото",answer:"1903",hint:"Это произошло в самом начале XX века.",image:"https://upload.wikimedia.org/wikipedia/commons/9/95/Wrightflyer.jpg",caption:"Первый успешный полёт самолёта братьев Райт. Джон Т. Дэниелс, общественное достояние.",source:"https://commons.wikimedia.org/wiki/File:Wrightflyer.jpg",duration:45,points:100,penalty:5},
+ ...STREET_PACK,
  {id:"s1",mode:"semantic",title:"Скрытое слово",answer:"океан",hint:"Связано с природой.",related:"море:98\nвода:92\nволна:88\nглубина:82\nрыба:73\nпляж:62\nрека:58\nозеро:50\nдождь:35\nлес:14\nмашина:3",duration:0,points:100},
  {id:"s2",mode:"semantic",title:"Скрытое слово",answer:"книга",hint:"Хранит истории и знания.",related:"чтение:97\nлитература:95\nроман:90\nстраница:88\nбиблиотека:85\nписатель:80\nтетрадь:61\nбумага:52\nгазета:40\nтелефон:12",duration:0,points:100}
 ];
@@ -20,7 +20,7 @@ export function createRound(level,now=Date.now()){
  return {id:newId(),levelId:level.id,status:"ready",revealed:[...new Set([...norm(level.initial)].filter(x=>letter(x)&&norm(level.answer).includes(x)))],wrong:[],attempts:0,players:[],guesses:[],yearGuesses:[],hint:false,winner:"",reason:"",remaining:level.duration||0,deadline:null,created:now,lastProgressAt:null,pausedAt:null,connectionPaused:false,autoPending:false,autoHintCount:0,revealedPositions:[]};
 }
 export function initialState(){
- const levels=structuredClone(DEFAULT_LEVELS);return {version:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
+ const levels=structuredClone(DEFAULT_LEVELS);return {version:1,streetPackVersion:1,levels,round:createRound(levels[0]),scores:[],messages:[],completed:0,channel:"",settings:{sound:true,autoStart:true,autoNext:true,autoHints:true,hintInterval:15,delay:5,automationVersion:1,twitchEnabled:false}};
 }
 export function begin(s,now=Date.now()){
  const r=s.round,l=getLevel(s);if(!l||r.status!=="ready")return false;r.status="active";r.lastProgressAt=now;r.pausedAt=null;r.connectionPaused=false;r.autoPending=false;r.deadline=l.duration?now+l.duration*1000:null;return true;
@@ -35,6 +35,7 @@ export function pause(s,now=Date.now()){
  return false;
 }
 export function normalizeAutomation(s,now=Date.now()){
+ migrateStreetPack(s,createRound);
  const settings=s.settings??(s.settings={});
  if(settings.automationVersion!==1){settings.autoStart=true;settings.autoNext=true;settings.autoHints=true;settings.hintInterval=15;settings.automationVersion=1;settings.twitchEnabled=Boolean(s.channel);}
  settings.autoStart=settings.autoStart!==false;settings.autoNext=settings.autoNext!==false;settings.autoHints=settings.autoHints!==false;
@@ -144,7 +145,9 @@ export function validateLevel(raw){
   level.image=String(raw.image??"").trim();
   if(!/^(https:\/\/[^\s]+|data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+/=]+)$/i.test(level.image)||level.image.length>1800000)throw Error("Загрузите фотографию или вставьте HTTPS-ссылку на изображение");
  }
- level.caption=String(raw.caption??"").slice(0,400);level.source=/^https:\/\//.test(raw.source??"")?String(raw.source).slice(0,1000):"";
+ level.caption=String(raw.caption??"").slice(0,400);
+ if(raw.provider==="commons"&&raw.image===level.image){level.provider="commons";level.credit=String(raw.credit??"").slice(0,200);level.license=/^https:\/\/creativecommons\.org\//.test(raw.license??"")?String(raw.license):"";level.imageAlternatives=Array.isArray(raw.imageAlternatives)?raw.imageAlternatives.filter(u=>typeof u==="string"&&/^https:\/\/(?:upload|thumb)\.wikimedia\.org\//.test(u)).slice(0,3):[];}
+ level.source=/^https:\/\//.test(raw.source??"")?String(raw.source).slice(0,1000):"";
 }
  if(mode==="semantic"){level.related=String(raw.related??"").slice(0,30000);if(!relatedMap(level).size)throw Error("Добавьте слова с оценками близости, например: море:90");}
  return level;
